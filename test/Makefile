@@ -25,6 +25,7 @@ VERILATOR_TB := $(VERILATOR_DIR)/ascal_verilator_tb.cpp
 COSIM_TB := $(VERILATOR_DIR)/cosim_tb.cpp
 COMPREHENSIVE_COSIM_TB := $(VERILATOR_DIR)/comprehensive_cosim_tb.cpp
 VHDL_COMPREHENSIVE_TB := $(TB_DIR)/ascal_comprehensive_tb.vhd
+UNIFIED_TEST := src/ascal_test.cpp
 
 # Parameters
 N_DW ?= 128
@@ -54,7 +55,7 @@ VERILATOR_FLAGS := \
 GHDL_FLAGS := --std=08 --workdir=$(BUILD_DIR)
 GHDL_ELAB_FLAGS := -fsynopsys -fexplicit -frelaxed
 
-.PHONY: all clean verilator ghdl ghdl-run ghdl-ref cosim compare help dirs
+.PHONY: all clean verilator ghdl ghdl-run ghdl-ref cosim compare help dirs test
 
 all: cosim
 
@@ -65,12 +66,18 @@ help:
 	@echo "SystemVerilog must produce identical outputs."
 	@echo ""
 	@echo "Primary Targets:"
-	@echo "  cosim         - Run GHDL + Verilator co-simulation (recommended)"
+	@echo "  test          - Run unified test suite (all test groups)"
+	@echo "  test-trace    - Run tests with VCD waveform output"
+	@echo "  test-group    - Run specific group: make test-group GROUP=INTERPOLATION"
+	@echo "  cosim         - Run GHDL + Verilator co-simulation"
 	@echo "  ghdl-ref      - Generate VHDL reference outputs only"
-	@echo "  verilator     - Build and run Verilator tests (SV only)"
+	@echo "  verilator     - Build and run Verilator standalone tests"
 	@echo "  ghdl          - Build VHDL with GHDL"
-	@echo "  compare       - Compare VHDL and SV (requires mixed-language simulator)"
+	@echo "  compare       - Compare VHDL and SV (requires mixed-language sim)"
 	@echo "  clean         - Remove build artifacts"
+	@echo ""
+	@echo "Test Groups: INTERPOLATION, RESOLUTION, FORMAT, BUFFERING,"
+	@echo "             INTERLACE, SPECIAL, STRESS"
 	@echo ""
 	@echo "Parameters:"
 	@echo "  N_DW=64|128   - Data bus width (default: 128)"
@@ -103,6 +110,32 @@ verilator-trace: dirs $(BUILD_DIR)/Vascal
 verilator-lint:
 	@echo "Linting SystemVerilog with Verilator..."
 	$(VERILATOR) --lint-only -Wall $(SV_SRC)
+
+#------------------------------------------------------------------------------
+# Unified Test Suite (primary target)
+#------------------------------------------------------------------------------
+
+test: dirs $(BUILD_DIR)/ascal_test
+	@echo ""
+	@echo "=== Running Unified ASCAL Test Suite ==="
+	@echo ""
+	cd $(BUILD_DIR) && ./ascal_test
+
+$(BUILD_DIR)/ascal_test: $(SV_SRC) $(UNIFIED_TEST)
+	@echo "Building unified test suite..."
+	$(VERILATOR) $(VERILATOR_FLAGS) \
+		--Mdir $(BUILD_DIR)/verilator_test \
+		-o ../ascal_test \
+		$(SV_SRC) \
+		$(UNIFIED_TEST)
+
+test-trace: dirs $(BUILD_DIR)/ascal_test
+	@echo "Running test suite with VCD trace..."
+	cd $(BUILD_DIR) && ./ascal_test --trace
+
+test-group: dirs $(BUILD_DIR)/ascal_test
+	@echo "Running test group: $(GROUP)"
+	cd $(BUILD_DIR) && ./ascal_test --group $(GROUP)
 
 #------------------------------------------------------------------------------
 # GHDL (VHDL only)
