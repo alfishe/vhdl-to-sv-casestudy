@@ -1,0 +1,306 @@
+# Makefile for ASCAL verification tests
+# Supports: Verilator, GHDL, Co-simulation, ModelSim/Questa (mixed-language)
+#
+# Primary workflow (VHDL is reference, SV must match):
+#   make cosim      - Run GHDL + Verilator co-simulation comparison
+#   make verilator  - Run Verilator-only tests
+#   make ghdl       - Run GHDL-only tests
+
+TOP_DIR := ..
+SRC_DIR := $(TOP_DIR)
+TB_DIR := tb
+VERILATOR_DIR := verilator
+SCRIPTS_DIR := scripts
+GOLDEN_DIR := golden
+BUILD_DIR := build
+
+# Source files
+SV_SRC := $(SRC_DIR)/ascal.sv
+VHDL_SRC := $(SRC_DIR)/ascal.vhd
+VHDL_REF_TB := $(TB_DIR)/ascal_ref_tb.vhd
+VHDL_TB := $(TB_DIR)/ascal_tb.vhd
+SV_TB := $(TB_DIR)/ascal_tb_pkg.sv $(TB_DIR)/ascal_tb.sv
+COMPARE_TB := $(TB_DIR)/ascal_tb_pkg.sv $(TB_DIR)/ascal_compare_tb.sv
+VERILATOR_TB := $(VERILATOR_DIR)/ascal_verilator_tb.cpp
+COSIM_TB := $(VERILATOR_DIR)/cosim_tb.cpp
+COMPREHENSIVE_COSIM_TB := $(VERILATOR_DIR)/comprehensive_cosim_tb.cpp
+VHDL_COMPREHENSIVE_TB := $(TB_DIR)/ascal_comprehensive_tb.vhd
+
+# Parameters
+N_DW ?= 128
+N_AW ?= 32
+FRAC ?= 4
+
+# Tools
+VERILATOR := verilator
+GHDL := ghdl
+VSIM := vsim
+VCS := vcs
+
+# Verilator flags
+VERILATOR_FLAGS := \
+	--cc \
+	--exe \
+	--build \
+	--trace \
+	-Wall \
+	-Wno-fatal \
+	--top-module ascal \
+	-CFLAGS "-std=c++17 -O2" \
+	-DN_DW=$(N_DW) \
+	-DN_AW=$(N_AW)
+
+# GHDL flags
+GHDL_FLAGS := --std=08 --workdir=$(BUILD_DIR)
+GHDL_ELAB_FLAGS := -fsynopsys -fexplicit -frelaxed
+
+.PHONY: all clean verilator ghdl ghdl-run ghdl-ref cosim compare help dirs
+
+all: cosim
+
+help:
+	@echo "ASCAL Verification Test Suite"
+	@echo ""
+	@echo "VHDL is the REFERENCE implementation."
+	@echo "SystemVerilog must produce identical outputs."
+	@echo ""
+	@echo "Primary Targets:"
+	@echo "  cosim         - Run GHDL + Verilator co-simulation (recommended)"
+	@echo "  ghdl-ref      - Generate VHDL reference outputs only"
+	@echo "  verilator     - Build and run Verilator tests (SV only)"
+	@echo "  ghdl          - Build VHDL with GHDL"
+	@echo "  compare       - Compare VHDL and SV (requires mixed-language simulator)"
+	@echo "  clean         - Remove build artifacts"
+	@echo ""
+	@echo "Parameters:"
+	@echo "  N_DW=64|128   - Data bus width (default: 128)"
+	@echo "  N_AW=32       - Address bus width (default: 32)"
+	@echo "  FRAC=4-8      - Fractional bits (default: 4)"
+
+dirs:
+	@mkdir -p $(BUILD_DIR) $(GOLDEN_DIR)
+
+#------------------------------------------------------------------------------
+# Verilator (SystemVerilog only)
+#------------------------------------------------------------------------------
+
+verilator: dirs $(BUILD_DIR)/Vascal
+	@echo "Running Verilator simulation..."
+	cd $(BUILD_DIR) && ./Vascal
+
+$(BUILD_DIR)/Vascal: $(SV_SRC) $(VERILATOR_TB)
+	@echo "Building with Verilator..."
+	$(VERILATOR) $(VERILATOR_FLAGS) \
+		--Mdir $(BUILD_DIR) \
+		-o Vascal \
+		$(SV_SRC) \
+		$(VERILATOR_TB)
+
+verilator-trace: dirs $(BUILD_DIR)/Vascal
+	@echo "Running Verilator with trace..."
+	cd $(BUILD_DIR) && ./Vascal --trace
+
+verilator-lint:
+	@echo "Linting SystemVerilog with Verilator..."
+	$(VERILATOR) --lint-only -Wall $(SV_SRC)
+
+#------------------------------------------------------------------------------
+# GHDL (VHDL only)
+#------------------------------------------------------------------------------
+
+ghdl: dirs $(BUILD_DIR)/ascal-vhdl
+
+$(BUILD_DIR)/ascal-vhdl: $(VHDL_SRC)
+	@echo "Analyzing VHDL with GHDL..."
+	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_SRC)
+	@echo "Elaborating VHDL..."
+	$(GHDL) -e $(GHDL_FLAGS) $(GHDL_ELAB_FLAGS) ascal
+	@touch $@
+
+ghdl-run: ghdl $(BUILD_DIR)/ascal_tb-vhdl
+	@echo "Running VHDL simulation..."
+	cd $(BUILD_DIR) && ./ascal_tb-vhdl --stop-time=20ms --vcd=vhdl_trace.vcd
+
+$(BUILD_DIR)/ascal_tb-vhdl: $(VHDL_SRC) $(VHDL_TB)
+	@echo "Building VHDL testbench..."
+	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_TB)
+	$(GHDL) -e $(GHDL_FLAGS) $(GHDL_ELAB_FLAGS) ascal_tb
+	@mv ascal_tb $(BUILD_DIR)/ascal_tb-vhdl || true
+
+#------------------------------------------------------------------------------
+# GHDL Reference Output Generation
+#------------------------------------------------------------------------------
+
+ghdl-ref: dirs $(BUILD_DIR)/vhdl_output.log
+	@echo "VHDL reference output generated: $(BUILD_DIR)/vhdl_output.log"
+
+$(BUILD_DIR)/vhdl_output.log: $(VHDL_SRC) $(VHDL_REF_TB)
+	@echo "Compiling VHDL reference testbench..."
+	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_SRC)
+	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_REF_TB)
+	$(GHDL) -e $(GHDL_FLAGS) $(GHDL_ELAB_FLAGS) ascal_ref_tb
+	@echo "Running VHDL reference simulation..."
+	cd $(BUILD_DIR) && ../ascal_ref_tb --stop-time=20ms --vcd=vhdl_trace.vcd 2>&1 | tee vhdl_ref.log || true
+	@mv ascal_ref_tb $(BUILD_DIR)/ 2>/dev/null || true
+	@mv vhdl_output.log $(BUILD_DIR)/ 2>/dev/null || true
+	@echo "Reference output: $(BUILD_DIR)/vhdl_output.log"
+
+#------------------------------------------------------------------------------
+# Co-Simulation: GHDL (VHDL reference) + Verilator (SV under test)
+#------------------------------------------------------------------------------
+
+cosim: dirs ghdl-ref $(BUILD_DIR)/Vascal_cosim
+	@echo ""
+	@echo "=== Running Co-Simulation Comparison ==="
+	@echo "VHDL (reference) vs SystemVerilog (under test)"
+	@echo ""
+	cd $(BUILD_DIR) && ./Vascal_cosim
+
+$(BUILD_DIR)/Vascal_cosim: $(SV_SRC) $(COSIM_TB)
+	@echo "Building Verilator co-simulation testbench..."
+	$(VERILATOR) $(VERILATOR_FLAGS) \
+		--Mdir $(BUILD_DIR)/verilator_cosim \
+		-o ../Vascal_cosim \
+		$(SV_SRC) \
+		$(COSIM_TB)
+
+cosim-trace: dirs ghdl-ref $(BUILD_DIR)/Vascal_cosim
+	@echo "Running co-simulation with trace..."
+	cd $(BUILD_DIR) && ./Vascal_cosim --trace
+
+# Quick co-simulation using script (alternative method)
+cosim-script: dirs
+	$(SCRIPTS_DIR)/run_cosim.sh
+
+#------------------------------------------------------------------------------
+# Comprehensive Co-Simulation (All Features)
+#------------------------------------------------------------------------------
+
+cosim-comprehensive: dirs $(BUILD_DIR)/vhdl_comprehensive_output.log $(BUILD_DIR)/Vascal_comprehensive
+	@echo ""
+	@echo "=== Running Comprehensive Co-Simulation ==="
+	@echo "Testing ALL interpolation modes, formats, and configurations"
+	@echo ""
+	cd $(BUILD_DIR) && ./Vascal_comprehensive --vhdl-log vhdl_comprehensive_output.log
+
+$(BUILD_DIR)/vhdl_comprehensive_output.log: $(VHDL_SRC) $(VHDL_COMPREHENSIVE_TB)
+	@echo "Compiling VHDL comprehensive testbench..."
+	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_SRC)
+	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_COMPREHENSIVE_TB)
+	$(GHDL) -e $(GHDL_FLAGS) $(GHDL_ELAB_FLAGS) ascal_comprehensive_tb
+	@echo "Running VHDL comprehensive simulation..."
+	cd $(BUILD_DIR) && ../ascal_comprehensive_tb --stop-time=200ms --vcd=vhdl_comprehensive.vcd 2>&1 | tee vhdl_comprehensive.log || true
+	@mv ascal_comprehensive_tb $(BUILD_DIR)/ 2>/dev/null || true
+	@mv vhdl_comprehensive_output.log $(BUILD_DIR)/ 2>/dev/null || true
+
+$(BUILD_DIR)/Vascal_comprehensive: $(SV_SRC) $(COMPREHENSIVE_COSIM_TB)
+	@echo "Building Verilator comprehensive testbench..."
+	$(VERILATOR) $(VERILATOR_FLAGS) \
+		--Mdir $(BUILD_DIR)/verilator_comprehensive \
+		-o ../Vascal_comprehensive \
+		$(SV_SRC) \
+		$(COMPREHENSIVE_COSIM_TB)
+
+#------------------------------------------------------------------------------
+# Mixed-Language Comparison (ModelSim/Questa)
+#------------------------------------------------------------------------------
+
+compare: dirs
+	@echo "Running comparison test (requires ModelSim/Questa)..."
+	@echo "Compile VHDL..."
+	vlib $(BUILD_DIR)/work || true
+	vcom -work $(BUILD_DIR)/work -2008 $(VHDL_SRC)
+	@echo "Compile SystemVerilog..."
+	vlog -work $(BUILD_DIR)/work -sv $(SV_SRC) $(COMPARE_TB)
+	@echo "Run simulation..."
+	$(VSIM) -batch -L $(BUILD_DIR)/work \
+		-do "run -all; quit" \
+		+define+MIXED_LANGUAGE_SIM \
+		ascal_compare_tb
+
+#------------------------------------------------------------------------------
+# Synopsys VCS (mixed-language)
+#------------------------------------------------------------------------------
+
+vcs-compare: dirs
+	@echo "Running comparison with VCS..."
+	$(VCS) -full64 -sverilog -debug_access+all \
+		-CFLAGS "-DVCS" \
+		+define+MIXED_LANGUAGE_SIM \
+		-vhdl $(VHDL_SRC) \
+		$(SV_SRC) $(COMPARE_TB) \
+		-o $(BUILD_DIR)/simv
+	$(BUILD_DIR)/simv
+
+#------------------------------------------------------------------------------
+# Cadence Xcelium (mixed-language)
+#------------------------------------------------------------------------------
+
+xrun-compare: dirs
+	@echo "Running comparison with Xcelium..."
+	xrun -64bit -sv -vhdl -access +rwc \
+		+define+MIXED_LANGUAGE_SIM \
+		$(VHDL_SRC) \
+		$(SV_SRC) $(COMPARE_TB)
+
+#------------------------------------------------------------------------------
+# Golden Reference Generation
+#------------------------------------------------------------------------------
+
+golden: verilator
+	@echo "Generating golden reference outputs..."
+	@mkdir -p $(GOLDEN_DIR)
+	cd $(BUILD_DIR) && ./Vascal
+	@echo "Golden references saved to $(GOLDEN_DIR)/"
+
+#------------------------------------------------------------------------------
+# Regression Test
+#------------------------------------------------------------------------------
+
+regression: verilator
+	@echo "Running regression tests..."
+	@cd $(BUILD_DIR) && ./Vascal
+	@echo "Comparing outputs against golden references..."
+	@for f in $(GOLDEN_DIR)/*.ppm; do \
+		name=$$(basename $$f); \
+		if diff -q $$f $(BUILD_DIR)/$$name > /dev/null 2>&1; then \
+			echo "PASS: $$name"; \
+		else \
+			echo "FAIL: $$name"; \
+		fi \
+	done
+
+#------------------------------------------------------------------------------
+# Formal Verification Setup
+#------------------------------------------------------------------------------
+
+formal-setup:
+	@echo "Generating formal verification script..."
+	@echo "# Synopsys Formality script" > $(BUILD_DIR)/formality.tcl
+	@echo "set_ref_design -vhdl {$(VHDL_SRC)}" >> $(BUILD_DIR)/formality.tcl
+	@echo "set_impl_design -sv {$(SV_SRC)}" >> $(BUILD_DIR)/formality.tcl
+	@echo "set_top ascal" >> $(BUILD_DIR)/formality.tcl
+	@echo "verify" >> $(BUILD_DIR)/formality.tcl
+	@echo "Script written to $(BUILD_DIR)/formality.tcl"
+	@echo ""
+	@echo "Run with: fm_shell -f $(BUILD_DIR)/formality.tcl"
+
+#------------------------------------------------------------------------------
+# Utilities
+#------------------------------------------------------------------------------
+
+clean:
+	rm -rf $(BUILD_DIR)
+	rm -f *.vcd *.fst *.log
+
+distclean: clean
+	rm -rf $(GOLDEN_DIR)
+
+# Check tools
+check-tools:
+	@echo "Checking available tools..."
+	@which $(VERILATOR) > /dev/null 2>&1 && echo "  Verilator: OK" || echo "  Verilator: NOT FOUND"
+	@which $(GHDL) > /dev/null 2>&1 && echo "  GHDL: OK" || echo "  GHDL: NOT FOUND"
+	@which $(VSIM) > /dev/null 2>&1 && echo "  ModelSim/Questa: OK" || echo "  ModelSim/Questa: NOT FOUND"
+	@which $(VCS) > /dev/null 2>&1 && echo "  VCS: OK" || echo "  VCS: NOT FOUND"
+	@which xrun > /dev/null 2>&1 && echo "  Xcelium: OK" || echo "  Xcelium: NOT FOUND"

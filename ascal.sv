@@ -17,6 +17,9 @@
 
 `default_nettype none
 
+// Ascending ranges are intentional to match VHDL semantics
+// verilator lint_off ASCRANGE
+
 module ascal #(
     parameter [7:0]  MASK         = 8'hFF,
     parameter [31:0] RAMBASE      = 32'h0000_0000,
@@ -286,9 +289,12 @@ module ascal #(
     // a'left is sign, a[a'left DOWNTO s] is integer part, a[s-1 DOWNTO s-8] is result
     // In VHDL: if negative→0x00, if overflow→0xFF, else extract 8 bits
     function automatic logic [7:0] bound_s(logic signed [15:0] a, int s);
+        logic [15:0] mask;
         if (a[15])           return 8'h00;  // Negative → 0
-        if (a[15:s] != '0)  return 8'hFF;  // Overflow → 255
-        return a[s-1 -: 8];
+        // Check overflow: any bit from 15 down to s is set (excluding sign already checked)
+        mask = (16'hFFFF << s) & 16'h7FFF;  // Bits [14:s]
+        if ((a & mask) != '0)  return 8'hFF;  // Overflow → 255
+        return (a >> (s - 8)) & 8'hFF;
     endfunction
 
     // Overloaded bound for 10-bit signed (bicubic result, s=8)
@@ -1383,12 +1389,11 @@ module ascal #(
                         avl_state     <= sWRITE;
                         avl_write_clr <= 1'b1;
                         avl_rad       <= avl_walt ? BLEN : 0;
+                        // Convert byte address to word address by shifting right NB_LA bits
                         if (!avl_wline)
-                            avl_address <= (avl_wadrs[N_AW+NB_LA-1:NB_LA] +
-                                            avl_i_offset0[N_AW+NB_LA-1:NB_LA]);
+                            avl_address <= ((avl_wadrs + avl_i_offset0) >> NB_LA);
                         else
-                            avl_address <= (avl_wadrs[N_AW+NB_LA-1:NB_LA] +
-                                            avl_i_offset1[N_AW+NB_LA-1:NB_LA]);
+                            avl_address <= ((avl_wadrs + avl_i_offset1) >> NB_LA);
                     end else if (avl_read_sr) begin
                         avl_state    <= sREAD;
                         avl_read_clr <= 1'b1;
@@ -1408,7 +1413,8 @@ module ascal #(
                 sREAD: begin
                     if (!avl_rline) adr_v = avl_radrs + avl_o_offset0;
                     else            adr_v = avl_radrs + avl_o_offset1;
-                    avl_address <= adr_v[N_AW+NB_LA-1:NB_LA];
+                    // Convert byte address to word address
+                    avl_address <= (adr_v >> NB_LA);
                     avl_read_i  <= 1'b1;
                     if (avl_read_i && !avl_waitrequest) begin
                         avl_state  <= sIDLE;
