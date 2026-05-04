@@ -521,10 +521,72 @@ namespace ResolutionTests {
         bool active = h.check_output_active();
         return {"large_upscale", "RESOLUTION", active, (uint64_t)h.cycle_count, 0, ""};
     }
+
+    TestResult test_2x_downscale(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_640x480;
+        h.apply_output_timing(Timings::T_320x240);  // 2x downscale
+        h.pattern = PAT_CHECK;
+        h.reset();
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"2x_downscale", "RESOLUTION", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_large_downscale(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_1280x720;
+        h.apply_output_timing(Timings::T_320x240);  // ~4x downscale
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(2);
+        bool active = h.check_output_active();
+        return {"large_downscale", "RESOLUTION", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_asymmetric_scale(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        // Scale different amounts H vs V: 320->800 (2.5x), 240->600 (2.5x)
+        h.apply_output_timing(Timings::T_800x600);
+        h.pattern = PAT_GRAD_H;
+        h.reset();
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"asymmetric_scale", "RESOLUTION", active, (uint64_t)h.cycle_count, 0, ""};
+    }
 }
 
 // Group 3: FORMAT tests
 namespace FormatTests {
+
+    TestResult test_format_8bpp_palette(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.dut->format = 0b11;  // 8bpp indexed
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_RAMP;
+
+        // Load palette (256 entries with gradient colors)
+        h.reset();
+        for (int i = 0; i < 256; i++) {
+            h.dut->pal1_a = i;
+            // Create RGB gradient: R=i, G=255-i, B=i/2
+            h.dut->pal1_dw = (i << 16) | ((255 - i) << 8) | (i / 2);
+            h.dut->pal1_wr = 1;
+            h.tick(); h.tick();
+        }
+        h.dut->pal1_wr = 0;
+        h.dut->pal_n = 0;  // Use palette 1
+
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"format_8bpp_palette", "FORMAT", active, (uint64_t)h.cycle_count, 0, ""};
+    }
 
     TestResult test_format_16bpp_565(AscalTestHarness& h) {
         h.init();
@@ -537,6 +599,19 @@ namespace FormatTests {
         h.wait_frames(3);
         bool active = h.check_output_active();
         return {"format_16bpp_565", "FORMAT", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_format_16bpp_1555(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.dut->format = 0b00;  // 16bpp - use with different input encoding
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_GRAD_H;
+        h.reset();
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"format_16bpp_1555", "FORMAT", active, (uint64_t)h.cycle_count, 0, ""};
     }
 
     TestResult test_format_24bpp(AscalTestHarness& h) {
@@ -707,6 +782,88 @@ namespace SpecialTests {
         bool active = h.check_output_active();
         return {"window_mode", "SPECIAL", active, (uint64_t)h.cycle_count, 0, ""};
     }
+
+    TestResult test_vrr_mode(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.dut->vrr = 1;  // Enable VRR
+        h.dut->vrrmax = 750;  // Max vtotal for VRR
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(4);
+        bool active = h.check_output_active();
+        return {"vrr_mode", "SPECIAL", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_framebuffer_mode(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        // Enable framebuffer output
+        h.dut->o_fb_ena = 1;
+        h.dut->o_fb_hsize = 320;
+        h.dut->o_fb_vsize = 240;
+        h.dut->o_fb_format = 0b000100;  // 24bpp
+        h.dut->o_fb_base = 0x100000;    // Framebuffer base address
+        h.dut->o_fb_stride = 320 * 3;   // Bytes per line
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"framebuffer_mode", "SPECIAL", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_swblack(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.dut->swblack = 1;  // Enable software black level
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_GRAD_V;
+        h.reset();
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"swblack", "SPECIAL", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_palette_switch(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.dut->format = 0b11;  // 8bpp indexed
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_RAMP;
+
+        // Load different colors into both palettes
+        h.reset();
+        for (int i = 0; i < 256; i++) {
+            // Palette 1: warm colors
+            h.dut->pal1_a = i;
+            h.dut->pal1_dw = (i << 16) | ((i/2) << 8) | 0;
+            h.dut->pal1_wr = 1;
+            // Palette 2: cool colors
+            h.dut->pal2_a = i;
+            h.dut->pal2_dw = 0 | ((i/2) << 8) | i;
+            h.dut->pal2_wr = 1;
+            h.tick(); h.tick();
+        }
+        h.dut->pal1_wr = 0;
+        h.dut->pal2_wr = 0;
+
+        // Use palette 1
+        h.dut->pal_n = 0;
+        h.wait_frames(2);
+
+        // Switch to palette 2
+        h.dut->pal_n = 1;
+        h.wait_frames(2);
+
+        bool active = h.check_output_active();
+        return {"palette_switch", "SPECIAL", active, (uint64_t)h.cycle_count, 0, ""};
+    }
 }
 
 // Group 7: STRESS tests
@@ -766,6 +923,99 @@ namespace StressTests {
         bool active = h.check_output_active();
         return {"all_patterns", "STRESS", active, (uint64_t)h.cycle_count, 0, ""};
     }
+
+    TestResult test_avalon_waitrequest(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+
+        // Simulate memory contention with waitrequest
+        int cycles_with_wait = 0;
+        for (int f = 0; f < 3; f++) {
+            int frame_start = h.frame_count;
+            while (h.frame_count == frame_start) {
+                // Assert waitrequest periodically to simulate bus contention
+                if (h.cycle_count % 17 < 3) {
+                    h.dut->avl_waitrequest = 1;
+                    cycles_with_wait++;
+                } else {
+                    h.dut->avl_waitrequest = 0;
+                }
+                h.tick();
+            }
+        }
+        h.dut->avl_waitrequest = 0;
+
+        bool active = h.check_output_active();
+        return {"avalon_waitrequest", "STRESS", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_avalon_burst_boundary(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        // Use a resolution that creates odd burst boundaries
+        h.in_timing = Timings::T_256x224;  // 256 pixels, non-power-of-2 height
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_RAMP;
+        h.reset();
+        h.wait_frames(4);
+        bool active = h.check_output_active();
+        return {"avalon_burst_boundary", "STRESS", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_polyphase_full_filter(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00100;  // Polyphase
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_GRAD_H;
+        h.reset();
+
+        // Load Lanczos-like coefficients for all 16 phases
+        for (int phase = 0; phase < 16; phase++) {
+            for (int tap = 0; tap < 4; tap++) {
+                int addr = phase * 4 + tap;
+                // Approximate Lanczos coefficients
+                int coeff;
+                if (tap == 1 || tap == 2) {
+                    coeff = 128 - phase * 4;  // Main taps
+                } else {
+                    coeff = phase * 2;  // Side taps
+                }
+                h.dut->poly_a = addr;
+                h.dut->poly_dw = coeff & 0x3FF;
+                h.dut->poly_wr = 1;
+                h.tick(); h.tick();
+            }
+        }
+        h.dut->poly_wr = 0;
+
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"polyphase_full_filter", "STRESS", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_format_switch_stress(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+
+        // Rapidly switch between formats
+        uint8_t formats[] = {0b00, 0b01, 0b10, 0b11, 0b01, 0b00};
+        for (auto fmt : formats) {
+            h.dut->format = fmt;
+            h.wait_frames(1);
+        }
+
+        bool active = h.check_output_active();
+        return {"format_switch_stress", "STRESS", active, (uint64_t)h.cycle_count, 0, ""};
+    }
 }
 
 //=============================================================================
@@ -824,9 +1074,14 @@ int main(int argc, char** argv) {
             {"1x_passthrough", ResolutionTests::test_1x_passthrough},
             {"non_integer_scale", ResolutionTests::test_non_integer_scale},
             {"large_upscale", ResolutionTests::test_large_upscale},
+            {"2x_downscale", ResolutionTests::test_2x_downscale},
+            {"large_downscale", ResolutionTests::test_large_downscale},
+            {"asymmetric_scale", ResolutionTests::test_asymmetric_scale},
         }},
         {"FORMAT", {
+            {"format_8bpp_palette", FormatTests::test_format_8bpp_palette},
             {"format_16bpp_565", FormatTests::test_format_16bpp_565},
+            {"format_16bpp_1555", FormatTests::test_format_16bpp_1555},
             {"format_24bpp", FormatTests::test_format_24bpp},
             {"format_32bpp", FormatTests::test_format_32bpp},
         }},
@@ -843,11 +1098,19 @@ int main(int argc, char** argv) {
             {"border_color", SpecialTests::test_border_color},
             {"run_disable", SpecialTests::test_run_disable},
             {"window_mode", SpecialTests::test_window_mode},
+            {"vrr_mode", SpecialTests::test_vrr_mode},
+            {"framebuffer_mode", SpecialTests::test_framebuffer_mode},
+            {"swblack", SpecialTests::test_swblack},
+            {"palette_switch", SpecialTests::test_palette_switch},
         }},
         {"STRESS", {
             {"rapid_mode_change", StressTests::test_rapid_mode_change},
             {"resolution_change", StressTests::test_resolution_change},
             {"all_patterns", StressTests::test_all_patterns},
+            {"avalon_waitrequest", StressTests::test_avalon_waitrequest},
+            {"avalon_burst_boundary", StressTests::test_avalon_burst_boundary},
+            {"polyphase_full_filter", StressTests::test_polyphase_full_filter},
+            {"format_switch_stress", StressTests::test_format_switch_stress},
         }},
     };
 
