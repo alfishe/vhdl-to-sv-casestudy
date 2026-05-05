@@ -1,7 +1,4 @@
-Source: https://raw.githubusercontent.com/MiSTer-devel/Template_MiSTer/master/sys/ascal.vhd
-
----
-
+-- Source: https://raw.githubusercontent.com/MiSTer-devel/Template_MiSTer/master/sys/ascal.vhd
 --------------------------------------------------------------------------------
 -- AVALON SCALER
 --------------------------------------------------------------------------------
@@ -1762,12 +1759,10 @@ avl_read_sr <=(avl_read_sr  OR avl_read_pulse)  AND NOT avl_read_clr;
 						END IF;
 						IF avl_wline='0' THEN
 							avl_address<=std_logic_vector(
-								avl_wadrs(N_AW+NB_LA-1 DOWNTO NB_LA) +
-								avl_i_offset0(N_AW+NB_LA-1 DOWNTO NB_LA));
+								shift_right(avl_wadrs + avl_i_offset0, NB_LA)(N_AW-1 DOWNTO 0));
 						ELSE
 							avl_address<=std_logic_vector(
-								avl_wadrs(N_AW+NB_LA-1 DOWNTO NB_LA) +
-								avl_i_offset1(N_AW+NB_LA-1 DOWNTO NB_LA));
+								shift_right(avl_wadrs + avl_i_offset1, NB_LA)(N_AW-1 DOWNTO 0));
 						END IF;
 					ELSIF avl_read_sr='1' THEN
 						avl_state<=sREAD;
@@ -1789,7 +1784,7 @@ avl_read_sr <=(avl_read_sr  OR avl_read_pulse)  AND NOT avl_read_clr;
 					ELSE
 						adr_v:=avl_radrs + avl_o_offset1;
 					END IF;
-					avl_address<=std_logic_vector(adr_v(N_AW+NB_LA-1 DOWNTO NB_LA));
+					avl_address<=std_logic_vector(shift_right(adr_v, NB_LA)(N_AW-1 DOWNTO 0));
 
 					avl_read_i<='1';
 					IF avl_read_i='1' AND avl_waitrequest='0' THEN
@@ -2215,10 +2210,18 @@ o_hacc_ini<=(o_hsize + o_ihsize + 8192) MOD 8192;
 						o_altx<=o_alt;
 					END IF;
 					o_adturn<='0';
-					o_pshift<=o_off(0) -1;
+					IF o_off(0) > 0 THEN
+						o_pshift<=o_off(0) -1;
+					ELSE
+						o_pshift<=0;
+					END IF;
 					IF o_primv(0)='1' THEN
 						-- First memcopy of a horizontal line, carriage return !
-						o_ihsizem<=o_ihsize + o_off(0) - 2;
+						IF o_ihsize + o_off(0) >= 2 THEN
+							o_ihsizem<=o_ihsize + o_off(0) - 2;
+						ELSE
+							o_ihsizem<=0;
+						END IF;
 						o_hacc     <=o_hacc_ini;
 						o_hacc_next<=o_hacc_ini + 2*o_ihsize;
 						o_hacpt    <=x"000";

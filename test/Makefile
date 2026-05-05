@@ -34,7 +34,7 @@ FRAC ?= 4
 
 # Tools
 VERILATOR := verilator
-GHDL := ghdl
+GHDL := $(shell ls -d $(shell brew --prefix)/Caskroom/ghdl/*/ghdl-*/bin/ghdl 2>/dev/null | head -1 || echo ghdl)
 VSIM := vsim
 VCS := vcs
 

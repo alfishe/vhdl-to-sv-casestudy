@@ -71,7 +71,7 @@ architecture sim of ascal_ref_tb is
     signal i_vdmax : natural range 0 to 4095;
 
     -- Output parameters
-    signal run       : std_logic := '1';
+    signal run       : std_logic := '0';
     signal freeze    : std_logic := '0';
     signal mode      : unsigned(4 downto 0) := "00001";
     signal bob_deint : std_logic := '0';
@@ -335,9 +335,12 @@ begin
         report "=== ASCAL Reference Testbench (VHDL) ===";
 
         reset_na <= '0';
+        run <= '0';
         wait for 500 ns;
         reset_na <= '1';
         wait for 200 ns;
+        run <= '1';
+        wait for 100 ns;
 
         report "Running reference simulation...";
 
