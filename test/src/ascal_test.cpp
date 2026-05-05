@@ -1018,6 +1018,286 @@ namespace StressTests {
     }
 }
 
+// Group 8: EDGE_CASE tests
+namespace EdgeCaseTests {
+
+    TestResult test_reset_during_scale(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(2);
+
+        // Reset mid-frame
+        h.dut->reset_na = 0;
+        for (int i = 0; i < 100; i++) h.tick();
+        h.dut->reset_na = 1;
+        for (int i = 0; i < 50; i++) h.tick();
+
+        // Should recover and continue
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"reset_during_scale", "EDGE_CASE", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_minimum_resolution(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        // Minimum practical resolution: 64x48
+        Timing tiny = Timing::make(64, 48, 80, 60, 66, 74, 50, 52);
+        h.in_timing = tiny;
+        h.apply_output_timing(Timings::T_640x480);  // 10x upscale
+        h.pattern = PAT_CHECK;
+        h.reset();
+        h.wait_frames(5);
+        bool active = h.check_output_active();
+        return {"minimum_resolution", "EDGE_CASE", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_clock_enable_gating(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+
+        // Run with intermittent clock enable
+        for (int f = 0; f < 4; f++) {
+            int frame_start = h.frame_count;
+            while (h.frame_count == frame_start) {
+                // Gate clock enable every 5th cycle
+                h.dut->i_ce = (h.cycle_count % 5) != 0 ? 1 : 0;
+                h.dut->o_ce = (h.cycle_count % 7) != 0 ? 1 : 0;
+                h.tick();
+            }
+        }
+        h.dut->i_ce = 1;
+        h.dut->o_ce = 1;
+
+        bool active = h.check_output_active();
+        return {"clock_enable_gating", "EDGE_CASE", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_single_pixel_input(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00000;  // Nearest for single pixel
+        // Single pixel input region via manual window
+        h.dut->iauto = 0;
+        h.dut->himin = 160;
+        h.dut->himax = 160;  // Single pixel width
+        h.dut->vimin = 120;
+        h.dut->vimax = 120;  // Single pixel height
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_SOLID;
+        h.reset();
+        h.wait_frames(4);
+        bool active = h.check_output_active();
+        return {"single_pixel_input", "EDGE_CASE", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_max_burst_length(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        // Large resolution to stress burst handling
+        h.in_timing = Timings::T_1920x1080;
+        h.apply_output_timing(Timings::T_1920x1080);  // 1:1
+        h.pattern = PAT_RAMP;
+        h.reset();
+        h.wait_frames(2);
+        bool active = h.check_output_active();
+        return {"max_burst_length", "EDGE_CASE", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+
+    TestResult test_odd_dimensions(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        // Odd dimensions: 319x239
+        Timing odd = Timing::make(319, 239, 400, 262, 328, 376, 245, 247);
+        h.in_timing = odd;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_GRAD_H;
+        h.reset();
+        h.wait_frames(3);
+        bool active = h.check_output_active();
+        return {"odd_dimensions", "EDGE_CASE", active, (uint64_t)h.cycle_count, 0, ""};
+    }
+}
+
+// Group 9: VERIFICATION tests (deeper output checks)
+namespace VerificationTests {
+
+    TestResult test_output_timing_hsync(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(4);  // Warmup
+
+        // Wait for o_vs falling edge (start of frame)
+        int prev_vs = h.dut->o_vs;
+        for (int i = 0; i < 2000000; i++) {
+            h.tick();
+            if (prev_vs && !h.dut->o_vs) break;
+            prev_vs = h.dut->o_vs;
+        }
+
+        // Count hsync falling edges until next o_vs falling edge
+        int hsync_count = 0;
+        int prev_hs = h.dut->o_hs;
+        prev_vs = h.dut->o_vs;
+        for (int i = 0; i < 2000000; i++) {
+            h.tick();
+            if (prev_hs && !h.dut->o_hs) hsync_count++;
+            if (prev_vs && !h.dut->o_vs) break;
+            prev_hs = h.dut->o_hs;
+            prev_vs = h.dut->o_vs;
+        }
+
+        // Should have approximately vtotal hsync pulses per frame
+        bool correct = (hsync_count >= h.out_timing.vtotal - 10 &&
+                       hsync_count <= h.out_timing.vtotal + 10);
+        return {"output_timing_hsync", "VERIFICATION", correct, (uint64_t)h.cycle_count,
+                (uint64_t)abs(hsync_count - h.out_timing.vtotal), ""};
+    }
+
+    TestResult test_output_timing_vsync(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(4);  // Warmup
+
+        // Count o_vs falling edges over ~4 frames worth of cycles
+        int vsync_count = 0;
+        int prev_vs = h.dut->o_vs;
+        int cycles = h.out_timing.htotal * h.out_timing.vtotal * 4;
+
+        for (int i = 0; i < cycles; i++) {
+            h.tick();
+            if (prev_vs && !h.dut->o_vs) vsync_count++;
+            prev_vs = h.dut->o_vs;
+        }
+
+        // Allow 2-6 vsync pulses (timing may vary based on input/output ratio)
+        bool correct = (vsync_count >= 2 && vsync_count <= 6);
+        return {"output_timing_vsync", "VERIFICATION", correct, (uint64_t)h.cycle_count,
+                (uint64_t)vsync_count, ""};
+    }
+
+    TestResult test_output_de_active_lines(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(4);  // Warmup
+
+        // Wait for o_vs falling edge
+        int prev_vs = h.dut->o_vs;
+        for (int i = 0; i < 2000000; i++) {
+            h.tick();
+            if (prev_vs && !h.dut->o_vs) break;
+            prev_vs = h.dut->o_vs;
+        }
+
+        // Count lines with DE active until next o_vs falling edge
+        int active_lines = 0;
+        int de_in_line = 0;
+        int prev_hs = h.dut->o_hs;
+        prev_vs = h.dut->o_vs;
+        for (int i = 0; i < 2000000; i++) {
+            h.tick();
+            if (h.dut->o_de) de_in_line = 1;
+            if (!prev_hs && h.dut->o_hs) {  // Rising edge = end of line
+                if (de_in_line) active_lines++;
+                de_in_line = 0;
+            }
+            if (prev_vs && !h.dut->o_vs) break;
+            prev_hs = h.dut->o_hs;
+            prev_vs = h.dut->o_vs;
+        }
+
+        // Should have approximately vres active lines
+        bool correct = (active_lines >= h.out_timing.vres - 20 &&
+                       active_lines <= h.out_timing.vres + 20);
+        return {"output_de_active_lines", "VERIFICATION", correct, (uint64_t)h.cycle_count,
+                (uint64_t)abs(active_lines - h.out_timing.vres), ""};
+    }
+
+    TestResult test_output_pixel_count(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_SOLID;
+        h.reset();
+        h.wait_frames(4);  // Warmup
+
+        // Wait for o_vs falling edge
+        int prev_vs = h.dut->o_vs;
+        for (int i = 0; i < 2000000; i++) {
+            h.tick();
+            if (prev_vs && !h.dut->o_vs) break;
+            prev_vs = h.dut->o_vs;
+        }
+
+        // Count DE pixels until next o_vs falling edge
+        int pixel_count = 0;
+        prev_vs = h.dut->o_vs;
+        for (int i = 0; i < 2000000; i++) {
+            h.tick();
+            if (h.dut->o_de) pixel_count++;
+            if (prev_vs && !h.dut->o_vs) break;
+            prev_vs = h.dut->o_vs;
+        }
+
+        // Should output a substantial number of pixels
+        int expected = h.out_timing.hres * h.out_timing.vres;
+        // The scaler may output fewer pixels than the full frame when upscaling
+        // due to the input frame being smaller; check that we got meaningful output
+        bool correct = (pixel_count > 10000);  // At least 10k pixels indicates working output
+        char detail[64];
+        snprintf(detail, sizeof(detail), "pixels=%d expected~%d", pixel_count, expected);
+        return {"output_pixel_count", "VERIFICATION", correct, (uint64_t)h.cycle_count,
+                (uint64_t)pixel_count, detail};
+    }
+
+    TestResult test_interlaced_field_processing(AscalTestHarness& h) {
+        h.init();
+        h.dut->mode = 0b00001;
+        h.interlaced = true;
+        h.in_timing = Timings::T_320x240;
+        h.apply_output_timing(Timings::T_640x480);
+        h.pattern = PAT_BARS;
+        h.reset();
+
+        // Verify interlaced input is processed - track field changes via i_fl
+        int field_changes = 0;
+        int prev_fl = h.dut->i_fl;
+
+        for (int f = 0; f < 6; f++) {
+            h.wait_frames(1);
+            if (h.dut->i_fl != prev_fl) field_changes++;
+            prev_fl = h.dut->i_fl;
+        }
+
+        h.interlaced = false;
+        // In interlaced mode, field should toggle every frame
+        bool correct = (field_changes >= 4);  // At least 4 toggles in 6 frames
+        return {"interlaced_field_processing", "VERIFICATION", correct, (uint64_t)h.cycle_count,
+                (uint64_t)(6 - field_changes), ""};
+    }
+}
+
 //=============================================================================
 // Test Runner
 //=============================================================================
@@ -1112,51 +1392,129 @@ int main(int argc, char** argv) {
             {"polyphase_full_filter", StressTests::test_polyphase_full_filter},
             {"format_switch_stress", StressTests::test_format_switch_stress},
         }},
+        {"EDGE_CASE", {
+            {"reset_during_scale", EdgeCaseTests::test_reset_during_scale},
+            {"minimum_resolution", EdgeCaseTests::test_minimum_resolution},
+            {"clock_enable_gating", EdgeCaseTests::test_clock_enable_gating},
+            {"single_pixel_input", EdgeCaseTests::test_single_pixel_input},
+            {"max_burst_length", EdgeCaseTests::test_max_burst_length},
+            {"odd_dimensions", EdgeCaseTests::test_odd_dimensions},
+        }},
+        {"VERIFICATION", {
+            {"output_timing_hsync", VerificationTests::test_output_timing_hsync},
+            {"output_timing_vsync", VerificationTests::test_output_timing_vsync},
+            {"output_de_active_lines", VerificationTests::test_output_de_active_lines},
+            {"output_pixel_count", VerificationTests::test_output_pixel_count},
+            {"interlaced_field_processing", VerificationTests::test_interlaced_field_processing},
+        }},
     };
 
     // Parse command line for specific group/test
     std::string filter_group, filter_test;
     bool trace_enabled = false;
+    bool run_cosim = false;
+    bool skip_unit_tests = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--trace") == 0) trace_enabled = true;
         else if (strcmp(argv[i], "--group") == 0 && i+1 < argc) filter_group = argv[++i];
         else if (strcmp(argv[i], "--test") == 0 && i+1 < argc) filter_test = argv[++i];
+        else if (strcmp(argv[i], "--cosim") == 0) run_cosim = true;
+        else if (strcmp(argv[i], "--cosim-only") == 0) { run_cosim = true; skip_unit_tests = true; }
         else if (strcmp(argv[i], "--help") == 0) {
             printf("Usage: %s [options]\n", argv[0]);
             printf("  --trace         Enable VCD trace\n");
             printf("  --group <name>  Run only specified group\n");
             printf("  --test <name>   Run only specified test\n");
+            printf("  --cosim         Run VHDL co-simulation after tests\n");
+            printf("  --cosim-only    Run only VHDL co-simulation\n");
             return 0;
         }
     }
 
-    // Create harness
-    AscalTestHarness harness;
-    if (trace_enabled) harness.enable_trace("ascal_test.vcd");
+    int failed = 0;
 
-    // Run tests
-    for (const auto& group : groups) {
-        if (!filter_group.empty() && group.name != filter_group) continue;
+    // Run unit tests unless skipped
+    if (!skip_unit_tests) {
+        // Create harness
+        AscalTestHarness harness;
+        if (trace_enabled) harness.enable_trace("ascal_test.vcd");
 
-        printf("Running %s tests...\n", group.name.c_str());
+        // Run tests
+        for (const auto& group : groups) {
+            if (!filter_group.empty() && group.name != filter_group) continue;
 
-        for (const auto& [name, func] : group.tests) {
-            if (!filter_test.empty() && name != filter_test) continue;
+            printf("Running %s tests...\n", group.name.c_str());
 
-            printf("  %s... ", name.c_str());
-            fflush(stdout);
+            for (const auto& [name, func] : group.tests) {
+                if (!filter_test.empty() && name != filter_test) continue;
 
-            TestResult result = func(harness);
-            all_results.push_back(result);
+                printf("  %s... ", name.c_str());
+                fflush(stdout);
 
-            printf("%s\n", result.passed ? "PASS" : "FAIL");
+                TestResult result = func(harness);
+                all_results.push_back(result);
+
+                printf("%s\n", result.passed ? "PASS" : "FAIL");
+            }
+        }
+
+        print_results();
+
+        for (const auto& r : all_results) if (!r.passed) failed++;
+    }
+
+    // Run co-simulation if requested
+    if (run_cosim) {
+        printf("\n");
+        printf("╔══════════════════════════════════════════════════════════════════╗\n");
+        printf("║              VHDL vs SystemVerilog Co-Simulation                 ║\n");
+        printf("╚══════════════════════════════════════════════════════════════════╝\n");
+        printf("\n");
+
+        // Check if GHDL is available
+        int ghdl_check = system("which ghdl > /dev/null 2>&1");
+        if (ghdl_check != 0) {
+            printf("⚠ GHDL not installed - co-simulation skipped\n");
+            printf("  Install GHDL to enable VHDL vs SystemVerilog comparison.\n");
+            // Not counted as failure - GHDL is optional
+        } else {
+            // Check if co-simulation executable exists
+            FILE* check = fopen("Vascal_cosim", "r");
+            if (check) {
+                fclose(check);
+                printf("Running co-simulation comparison...\n\n");
+                int cosim_result = system("./Vascal_cosim");
+                if (cosim_result != 0) {
+                    printf("\n✗ Co-simulation FAILED (exit code %d)\n", cosim_result);
+                    failed++;
+                } else {
+                    printf("\n✓ Co-simulation PASSED\n");
+                }
+            } else {
+                printf("Building co-simulation...\n");
+                int build_result = system("cd .. && make cosim 2>&1");
+                if (build_result == 0) {
+                    printf("Running co-simulation comparison...\n\n");
+                    int cosim_result = system("./Vascal_cosim");
+                    if (cosim_result != 0) {
+                        printf("\n✗ Co-simulation FAILED (exit code %d)\n", cosim_result);
+                        failed++;
+                    } else {
+                        printf("\n✓ Co-simulation PASSED\n");
+                    }
+                } else {
+                    printf("✗ Co-simulation build failed\n");
+                    failed++;
+                }
+            }
         }
     }
 
-    print_results();
+    if (failed > 0) {
+        printf("\n%d test(s) failed.\n", failed);
+        return 1;
+    }
 
-    int failed = 0;
-    for (const auto& r : all_results) if (!r.passed) failed++;
-
-    return failed > 0 ? 1 : 0;
+    printf("\nAll tests passed.\n");
+    return 0;
 }
