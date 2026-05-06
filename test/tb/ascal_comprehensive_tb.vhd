@@ -82,7 +82,7 @@ architecture sim of ascal_comprehensive_tb is
     signal i_vdmax : natural range 0 to 4095;
 
     -- Output parameters
-    signal run       : std_logic := '1';
+    signal run       : std_logic := '0';
     signal freeze    : std_logic := '0';
     signal mode      : unsigned(4 downto 0) := "00001";
     signal bob_deint : std_logic := '0';
@@ -124,6 +124,7 @@ architecture sim of ascal_comprehensive_tb is
     signal cycle_count : natural := 0;
     signal test_phase  : natural := 0;
     signal frame_count : natural := 0;
+    signal total_tests : natural := 0;
 
     -- Input timing (configurable per test)
     signal in_hres    : natural := 320;
@@ -146,8 +147,8 @@ architecture sim of ascal_comprehensive_tb is
     -- Output file
     file output_file : text;
 
-    -- Memory for Avalon model
-    type mem_array is array (0 to 1048575) of std_logic_vector(7 downto 0);
+    -- Memory for Avalon model (64KB sufficient for testing)
+    type mem_array is array (0 to 65535) of std_logic_vector(7 downto 0);
     signal memory : mem_array := (others => (others => '0'));
 
 begin
@@ -332,10 +333,10 @@ begin
 
             -- Write handling
             if avl_write = '1' and avl_waitrequest = '0' then
-                addr := to_integer(unsigned(avl_address)) mod 1048576;
+                addr := to_integer(unsigned(avl_address)) mod 65536;
                 for i in 0 to N_DW/8-1 loop
                     if avl_byteenable(i) = '1' then
-                        memory((addr + i) mod 1048576) <= avl_writedata(i*8+7 downto i*8);
+                        memory((addr + i) mod 65536) <= avl_writedata(i*8+7 downto i*8);
                     end if;
                 end loop;
             end if;
@@ -345,10 +346,10 @@ begin
                 read_pending := read_pending - 1;
                 if read_pending = 0 then
                     for i in 0 to N_DW/8-1 loop
-                        avl_readdata(i*8+7 downto i*8) <= memory((addr + i) mod 1048576);
+                        avl_readdata(i*8+7 downto i*8) <= memory((addr + i) mod 65536);
                     end loop;
                     avl_readdatavalid <= '1';
-                    addr := (addr + N_DW/8) mod 1048576;
+                    addr := (addr + N_DW/8) mod 65536;
                     if burst_count > 1 then
                         burst_count := burst_count - 1;
                         read_pending := 4;
@@ -358,7 +359,7 @@ begin
 
             -- Start new read
             if avl_read = '1' and avl_waitrequest = '0' and burst_count = 0 then
-                addr := to_integer(unsigned(avl_address)) mod 1048576;
+                addr := to_integer(unsigned(avl_address)) mod 65536;
                 burst_count := to_integer(unsigned(avl_burstcount));
                 read_pending := 4;
             end if;
@@ -419,125 +420,277 @@ begin
             end loop;
         end procedure;
 
+        procedure set_input_timing(h, v : natural) is
+        begin
+            in_hres <= h; in_vres <= v;
+            in_htotal <= h + 80;
+            in_vtotal <= v + 22;
+            in_hsstart <= h + 8;
+            in_hsend <= h + 56;
+            in_vsstart <= v + 5;
+            in_vsend <= v + 7;
+        end procedure;
+
         procedure set_output_timing(h, v : natural) is
         begin
-            if h = 640 and v = 480 then
-                htotal <= 800; hsstart <= 656; hsend <= 752;
-                hdisp <= 640; hmin <= 0; hmax <= 639;
-                vtotal <= 525; vsstart <= 490; vsend <= 492;
-                vdisp <= 480; vmin <= 0; vmax <= 479;
-            elsif h = 1280 and v = 720 then
-                htotal <= 1650; hsstart <= 1390; hsend <= 1430;
-                hdisp <= 1280; hmin <= 0; hmax <= 1279;
-                vtotal <= 750; vsstart <= 725; vsend <= 730;
-                vdisp <= 720; vmin <= 0; vmax <= 719;
-            elsif h = 320 and v = 240 then
-                htotal <= 400; hsstart <= 328; hsend <= 376;
-                hdisp <= 320; hmin <= 0; hmax <= 319;
-                vtotal <= 262; vsstart <= 245; vsend <= 247;
-                vdisp <= 240; vmin <= 0; vmax <= 239;
-            end if;
+            htotal <= h + 160;
+            hsstart <= h + 16;
+            hsend <= h + 112;
+            hdisp <= h;
+            hmin <= 0;
+            hmax <= h - 1;
+            vtotal <= v + 45;
+            vsstart <= v + 10;
+            vsend <= v + 12;
+            vdisp <= v;
+            vmin <= 0;
+            vmax <= v - 1;
+        end procedure;
+
+        procedure init_polyphase is
+        begin
+            -- Initialize polyphase filter with simple Lanczos-like coefficients
+            for i in 0 to 2**FRAC - 1 loop
+                poly_a <= to_unsigned(i, FRAC+4);
+                poly_dw <= to_unsigned(128, 10);  -- Simple uniform filter
+                poly_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            poly_wr <= '0';
+            wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure do_reset is
+        begin
+            reset_na <= '0';
+            wait for 200 ns;
+            reset_na <= '1';
+            wait for 100 ns;
+            run <= '1';
+        end procedure;
+
+        procedure run_test(id : natural; name : string) is
+        begin
+            test_phase <= id;
+            total_tests <= total_tests + 1;
+            report "Test " & integer'image(id) & ": " & name;
         end procedure;
 
     begin
-        report "=== ASCAL Comprehensive Reference Testbench ===";
-        report "Testing all interpolation modes and configurations";
+        report "=== ASCAL Comprehensive Co-Simulation Testbench ===";
+        report "Testing ALL interpolation modes, formats, and configurations";
 
-        -- Reset
+        -- Initial reset
         reset_na <= '0';
+        run <= '0';
         wait for 500 ns;
         reset_na <= '1';
         wait for 200 ns;
 
+        -- Initialize polyphase filter
+        init_polyphase;
+
         ---------------------------------------------------------
-        -- Test 1: Nearest neighbor, 320x240 -> 640x480
+        -- GROUP 1: INTERPOLATION MODES (all 5)
         ---------------------------------------------------------
-        test_phase <= 1;
-        report "Test 1: Nearest neighbor 320x240 -> 640x480";
-        mode <= "00000";  -- Nearest
-        format <= "01";   -- 24bpp
+        report "=== GROUP 1: INTERPOLATION MODES ===";
+
+        run_test(1, "Nearest neighbor 320x240 -> 640x480");
+        do_reset;
+        mode <= "00000";
+        format <= "01";
         test_pattern <= PAT_COLORBARS;
-        in_hres <= 320; in_vres <= 240;
-        in_htotal <= 400; in_vtotal <= 262;
-        in_hsstart <= 328; in_hsend <= 376;
-        in_vsstart <= 245; in_vsend <= 247;
+        set_input_timing(320, 240);
         set_output_timing(640, 480);
         wait_frames(3);
 
-        ---------------------------------------------------------
-        -- Test 2: Bilinear, 320x240 -> 640x480
-        ---------------------------------------------------------
-        test_phase <= 2;
-        report "Test 2: Bilinear 320x240 -> 640x480";
-        mode <= "00001";  -- Bilinear
+        run_test(2, "Bilinear 320x240 -> 640x480");
+        do_reset;
+        mode <= "00001";
         test_pattern <= PAT_GRADIENT_H;
         wait_frames(3);
 
-        ---------------------------------------------------------
-        -- Test 3: Sharp Bilinear, 320x240 -> 640x480
-        ---------------------------------------------------------
-        test_phase <= 3;
-        report "Test 3: Sharp Bilinear 320x240 -> 640x480";
-        mode <= "00010";  -- Sharp Bilinear
+        run_test(3, "Sharp Bilinear 320x240 -> 640x480");
+        do_reset;
+        mode <= "00010";
         test_pattern <= PAT_CHECKER;
         wait_frames(3);
 
-        ---------------------------------------------------------
-        -- Test 4: Bicubic, 320x240 -> 640x480
-        ---------------------------------------------------------
-        test_phase <= 4;
-        report "Test 4: Bicubic 320x240 -> 640x480";
-        mode <= "00011";  -- Bicubic
+        run_test(4, "Bicubic 320x240 -> 640x480");
+        do_reset;
+        mode <= "00011";
         test_pattern <= PAT_GRADIENT_V;
         wait_frames(3);
 
-        ---------------------------------------------------------
-        -- Test 5: Triple buffering mode
-        ---------------------------------------------------------
-        test_phase <= 5;
-        report "Test 5: Triple buffering, Bilinear";
-        mode <= "01001";  -- Bilinear + triple buffer
+        run_test(5, "Polyphase 320x240 -> 640x480");
+        do_reset;
+        mode <= "00100";
         test_pattern <= PAT_COLORBARS;
-        wait_frames(5);
-
-        ---------------------------------------------------------
-        -- Test 6: Higher resolution output
-        ---------------------------------------------------------
-        test_phase <= 6;
-        report "Test 6: Bilinear 320x240 -> 1280x720";
-        mode <= "00001";
-        set_output_timing(1280, 720);
         wait_frames(3);
 
         ---------------------------------------------------------
-        -- Test 7: 16bpp format
+        -- GROUP 2: PIXEL FORMATS (16/24/32bpp)
         ---------------------------------------------------------
-        test_phase <= 7;
-        report "Test 7: 16bpp format";
-        format <= "00";   -- 16bpp 565
+        report "=== GROUP 2: PIXEL FORMATS ===";
+
+        run_test(6, "16bpp 565 format");
+        do_reset;
+        mode <= "00001";
+        format <= "00";
+        test_pattern <= PAT_COLORBARS;
+        wait_frames(3);
+
+        run_test(7, "24bpp format");
+        do_reset;
+        format <= "01";
+        wait_frames(3);
+
+        run_test(8, "32bpp format");
+        do_reset;
+        format <= "10";
+        wait_frames(3);
+
+        ---------------------------------------------------------
+        -- GROUP 3: SCALE FACTORS
+        ---------------------------------------------------------
+        report "=== GROUP 3: SCALE FACTORS ===";
+        format <= "01";
+
+        run_test(9, "2x upscale 320x240 -> 640x480");
+        do_reset;
+        set_input_timing(320, 240);
         set_output_timing(640, 480);
         wait_frames(3);
 
-        ---------------------------------------------------------
-        -- Test 8: 32bpp format
-        ---------------------------------------------------------
-        test_phase <= 8;
-        report "Test 8: 32bpp format";
-        format <= "10";   -- 32bpp
+        run_test(10, "4x upscale 256x224 -> 1024x896");
+        do_reset;
+        set_input_timing(256, 224);
+        set_output_timing(1024, 896);
+        wait_frames(2);
+
+        run_test(11, "1x passthrough 320x240 -> 320x240");
+        do_reset;
+        set_input_timing(320, 240);
+        set_output_timing(320, 240);
+        wait_frames(3);
+
+        run_test(12, "Downscale 640x480 -> 320x240");
+        do_reset;
+        set_input_timing(640, 480);
+        set_output_timing(320, 240);
+        wait_frames(3);
+
+        run_test(13, "Non-integer 320x240 -> 720x540");
+        do_reset;
+        set_input_timing(320, 240);
+        set_output_timing(720, 540);
+        wait_frames(3);
+
+        run_test(14, "Asymmetric 320x240 -> 800x480");
+        do_reset;
+        set_input_timing(320, 240);
+        set_output_timing(800, 480);
         wait_frames(3);
 
         ---------------------------------------------------------
-        -- Test 9: Downscaling (if supported)
+        -- GROUP 4: BUFFERING MODES
         ---------------------------------------------------------
-        test_phase <= 9;
-        report "Test 9: Downscaling 320x240 -> 320x240 (1:1)";
-        format <= "01";
+        report "=== GROUP 4: BUFFERING MODES ===";
+
+        run_test(15, "Single buffer mode");
+        do_reset;
         mode <= "00001";
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(4);
+
+        run_test(16, "Triple buffer mode");
+        do_reset;
+        mode <= "01001";
+        wait_frames(5);
+
+        ---------------------------------------------------------
+        -- GROUP 5: INTERLACED INPUT
+        ---------------------------------------------------------
+        report "=== GROUP 5: INTERLACED INPUT ===";
+
+        run_test(17, "Interlaced input (weave)");
+        do_reset;
+        mode <= "00001";
+        bob_deint <= '0';
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(4);
+
+        run_test(18, "Interlaced input (bob deinterlace)");
+        do_reset;
+        bob_deint <= '1';
+        wait_frames(4);
+        bob_deint <= '0';
+
+        ---------------------------------------------------------
+        -- GROUP 6: SPECIAL MODES
+        ---------------------------------------------------------
+        report "=== GROUP 6: SPECIAL MODES ===";
+
+        run_test(19, "Border color (red)");
+        do_reset;
+        mode <= "00001";
+        o_border <= x"FF0000";
+        set_input_timing(256, 224);
+        set_output_timing(640, 480);
+        wait_frames(3);
+        o_border <= x"000000";
+
+        run_test(20, "VRR mode");
+        do_reset;
+        vrr <= '1';
+        vrrmax <= 600;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+        vrr <= '0';
+
+        ---------------------------------------------------------
+        -- GROUP 7: COMBINED MODES
+        ---------------------------------------------------------
+        report "=== GROUP 7: COMBINED MODES ===";
+
+        run_test(21, "Bicubic + 32bpp + 4x upscale");
+        do_reset;
+        mode <= "00011";
+        format <= "10";
+        set_input_timing(256, 224);
+        set_output_timing(1024, 896);
+        wait_frames(2);
+
+        run_test(22, "Polyphase + triple buffer");
+        do_reset;
+        mode <= "01100";
+        format <= "01";
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(4);
+
+        run_test(23, "Sharp bilinear + 16bpp + 3x scale");
+        do_reset;
+        mode <= "00010";
+        format <= "00";
+        set_input_timing(256, 224);
+        set_output_timing(768, 672);
+        wait_frames(3);
+
+        run_test(24, "Downscale + bilinear + 24bpp");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        set_input_timing(640, 480);
         set_output_timing(320, 240);
         wait_frames(3);
 
         ---------------------------------------------------------
         report "=== All tests completed ===";
+        report "Total tests: " & integer'image(total_tests);
         report "Total cycles: " & integer'image(cycle_count);
         report "Output written to vhdl_comprehensive_output.log";
 
