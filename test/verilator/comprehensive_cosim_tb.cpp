@@ -524,14 +524,55 @@ public:
 
     // Match VHDL: 16 iterations (1 cycle each) + 10 cycles post
     void init_polyphase() {
-        for (int i = 0; i < (1 << 4); i++) {  // FRAC=4, 16 iterations
+        load_polyphase_flat(128);  // Default flat filter
+    }
+
+    // Load flat polyphase filter (all same value)
+    void load_polyphase_flat(int value) {
+        for (int i = 0; i < (1 << 4); i++) {
             dut->poly_a = i;
-            dut->poly_dw = 128;
+            dut->poly_dw = value & 0x3FF;
             dut->poly_wr = 1;
-            tick(); tick();  // 1 full cycle = 2 half-cycles
+            tick(); tick();
         }
         dut->poly_wr = 0;
-        for (int i = 0; i < 20; i++) tick();  // 10 cycles = 20 half-cycles
+        for (int i = 0; i < 20; i++) tick();
+    }
+
+    // Load Lanczos-like polyphase filter (sharper)
+    void load_polyphase_lanczos() {
+        // Lanczos2 approximation: peaks at center, negative lobes
+        int coeffs[16] = {-16, -8, 16, 64, 128, 192, 240, 255,
+                          255, 240, 192, 128, 64, 16, -8, -16};
+        for (int i = 0; i < 16; i++) {
+            dut->poly_a = i;
+            dut->poly_dw = (coeffs[i] < 0 ? 0 : coeffs[i]) & 0x3FF;
+            dut->poly_wr = 1;
+            tick(); tick();
+        }
+        dut->poly_wr = 0;
+        for (int i = 0; i < 20; i++) tick();
+    }
+
+    // Load soft/blurry polyphase filter
+    void load_polyphase_soft() {
+        // Gaussian-like: very smooth, no overshoot
+        int coeffs[16] = {32, 48, 64, 96, 128, 160, 192, 224,
+                          224, 192, 160, 128, 96, 64, 48, 32};
+        for (int i = 0; i < 16; i++) {
+            dut->poly_a = i;
+            dut->poly_dw = coeffs[i] & 0x3FF;
+            dut->poly_wr = 1;
+            tick(); tick();
+        }
+        dut->poly_wr = 0;
+        for (int i = 0; i < 20; i++) tick();
+    }
+
+    // Change input timing mid-stream (for resolution change tests)
+    void change_input_timing(const Timing& new_t) {
+        in_timing = new_t;
+        // Don't reset counters - let them wrap naturally
     }
 
     void run_all_tests() {
@@ -679,6 +720,96 @@ public:
         dut->format = 0b01;
         run_test(24, "Downscale + bilinear + 24bpp", 0b00001,
                  make_input_timing(640, 480), make_timing(320, 240), PAT_COLORBARS, 3);
+
+        // ========== GROUP 8: ALPHA CHANNEL (32bpp) ==========
+        printf("\n=== GROUP 8: ALPHA CHANNEL ===\n");
+
+        // Test 25: 32bpp with alpha - verify alpha doesn't corrupt RGB
+        dut->format = 0b10;  // 32bpp
+        run_test(25, "32bpp alpha handling", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 3);
+
+        // Test 26: 32bpp alpha with gradient pattern
+        run_test(26, "32bpp alpha + gradient", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_GRADIENT_H, 3);
+
+        // ========== GROUP 9: POLYPHASE FILTER VARIANTS ==========
+        printf("\n=== GROUP 9: POLYPHASE FILTER VARIANTS ===\n");
+
+        // Test 27: Lanczos-like sharp filter
+        load_polyphase_lanczos();
+        run_test(27, "Polyphase Lanczos filter", 0b00100,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_CHECKER, 3);
+
+        // Test 28: Soft/Gaussian filter
+        load_polyphase_soft();
+        run_test(28, "Polyphase soft filter", 0b00100,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_GRADIENT_H, 3);
+
+        // Test 29: Restore flat filter and verify
+        load_polyphase_flat(128);
+        run_test(29, "Polyphase flat (restored)", 0b00100,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 3);
+
+        // ========== GROUP 10: INPUT RESOLUTION CHANGES ==========
+        printf("\n=== GROUP 10: INPUT RESOLUTION CHANGES ===\n");
+        dut->format = 0b01;  // 24bpp
+
+        // Test 30: Start 320x240, switch to 256x224 mid-stream
+        {
+            stats.start_test(30, "Resolution change 320->256");
+            printf("  [30] Resolution change 320->256 ... ");
+            fflush(stdout);
+            test_phase = 30;
+            do_reset();
+            dut->mode = 0b00001;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            wait_frames(2);
+            // Change input resolution mid-stream
+            change_input_timing(make_input_timing(256, 224));
+            wait_frames(2);
+            stats.end_test();
+            printf("%s\n", stats.test_results.back().passed ? "PASS" : "FAIL");
+        }
+
+        // Test 31: Rapid resolution toggling
+        {
+            stats.start_test(31, "Rapid resolution toggle");
+            printf("  [31] Rapid resolution toggle ... ");
+            fflush(stdout);
+            test_phase = 31;
+            do_reset();
+            dut->mode = 0b00001;
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_GRADIENT_V;
+            for (int toggle = 0; toggle < 4; toggle++) {
+                in_timing = (toggle % 2 == 0) ? make_input_timing(320, 240) : make_input_timing(256, 224);
+                wait_frames(1);
+            }
+            stats.end_test();
+            printf("%s\n", stats.test_results.back().passed ? "PASS" : "FAIL");
+        }
+
+        // ========== GROUP 11: FRAME BOUNDARY EDGE CASES ==========
+        printf("\n=== GROUP 11: FRAME BOUNDARY EDGE CASES ===\n");
+
+        // Test 32: Very short frames (64x48)
+        run_test(32, "Short frame 64x48", 0b00001,
+                 make_input_timing(64, 48), make_timing(256, 192), PAT_COLORBARS, 5);
+
+        // Test 33: Minimum practical frame (32x32)
+        run_test(33, "Minimum frame 32x32", 0b00001,
+                 make_input_timing(32, 32), make_timing(128, 128), PAT_CHECKER, 6);
+
+        // Test 34: Tall narrow frame (asymmetric aspect)
+        run_test(34, "Tall narrow 160x480", 0b00001,
+                 make_input_timing(160, 480), make_timing(320, 960), PAT_GRADIENT_V, 2);
+
+        // Test 35: Wide short frame
+        run_test(35, "Wide short 640x120", 0b00001,
+                 make_input_timing(640, 120), make_timing(1280, 240), PAT_GRADIENT_H, 3);
 
         printf("\n=== All Tests Complete ===\n");
         printf("Total tests: %d, Cycles: %d, Frames: %d\n",

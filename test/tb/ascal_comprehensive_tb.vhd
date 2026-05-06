@@ -447,17 +447,51 @@ begin
             vmax <= v - 1;
         end procedure;
 
-        procedure init_polyphase is
+        procedure load_polyphase_flat(value : natural) is
         begin
-            -- Initialize polyphase filter with simple Lanczos-like coefficients
             for i in 0 to 2**FRAC - 1 loop
                 poly_a <= to_unsigned(i, FRAC+4);
-                poly_dw <= to_unsigned(128, 10);  -- Simple uniform filter
+                poly_dw <= to_unsigned(value mod 1024, 10);
                 poly_wr <= '1';
                 wait for CLK_PERIOD;
             end loop;
             poly_wr <= '0';
             wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure load_polyphase_lanczos is
+            type coeff_array is array (0 to 15) of integer;
+            constant coeffs : coeff_array := (0, 0, 16, 64, 128, 192, 240, 255,
+                                               255, 240, 192, 128, 64, 16, 0, 0);
+        begin
+            for i in 0 to 15 loop
+                poly_a <= to_unsigned(i, FRAC+4);
+                poly_dw <= to_unsigned(coeffs(i), 10);
+                poly_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            poly_wr <= '0';
+            wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure load_polyphase_soft is
+            type coeff_array is array (0 to 15) of integer;
+            constant coeffs : coeff_array := (32, 48, 64, 96, 128, 160, 192, 224,
+                                               224, 192, 160, 128, 96, 64, 48, 32);
+        begin
+            for i in 0 to 15 loop
+                poly_a <= to_unsigned(i, FRAC+4);
+                poly_dw <= to_unsigned(coeffs(i), 10);
+                poly_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            poly_wr <= '0';
+            wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure init_polyphase is
+        begin
+            load_polyphase_flat(128);
         end procedure;
 
         procedure do_reset is
@@ -686,6 +720,114 @@ begin
         format <= "01";
         set_input_timing(640, 480);
         set_output_timing(320, 240);
+        wait_frames(3);
+
+        ---------------------------------------------------------
+        -- GROUP 8: ALPHA CHANNEL (32bpp)
+        ---------------------------------------------------------
+        report "=== GROUP 8: ALPHA CHANNEL ===";
+
+        run_test(25, "32bpp alpha handling");
+        do_reset;
+        mode <= "00001";
+        format <= "10";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(26, "32bpp alpha + gradient");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        wait_frames(3);
+
+        ---------------------------------------------------------
+        -- GROUP 9: POLYPHASE FILTER VARIANTS
+        ---------------------------------------------------------
+        report "=== GROUP 9: POLYPHASE FILTER VARIANTS ===";
+        format <= "01";
+
+        run_test(27, "Polyphase Lanczos filter");
+        load_polyphase_lanczos;
+        do_reset;
+        mode <= "00100";
+        test_pattern <= PAT_CHECKER;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(28, "Polyphase soft filter");
+        load_polyphase_soft;
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        wait_frames(3);
+
+        run_test(29, "Polyphase flat (restored)");
+        load_polyphase_flat(128);
+        do_reset;
+        test_pattern <= PAT_COLORBARS;
+        wait_frames(3);
+
+        ---------------------------------------------------------
+        -- GROUP 10: INPUT RESOLUTION CHANGES
+        ---------------------------------------------------------
+        report "=== GROUP 10: INPUT RESOLUTION CHANGES ===";
+
+        run_test(30, "Resolution change 320->256");
+        do_reset;
+        mode <= "00001";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(2);
+        set_input_timing(256, 224);
+        wait_frames(2);
+
+        run_test(31, "Rapid resolution toggle");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_V;
+        set_output_timing(640, 480);
+        for toggle in 0 to 3 loop
+            if toggle mod 2 = 0 then
+                set_input_timing(320, 240);
+            else
+                set_input_timing(256, 224);
+            end if;
+            wait_frames(1);
+        end loop;
+
+        ---------------------------------------------------------
+        -- GROUP 11: FRAME BOUNDARY EDGE CASES
+        ---------------------------------------------------------
+        report "=== GROUP 11: FRAME BOUNDARY EDGE CASES ===";
+
+        run_test(32, "Short frame 64x48");
+        do_reset;
+        mode <= "00001";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(64, 48);
+        set_output_timing(256, 192);
+        wait_frames(5);
+
+        run_test(33, "Minimum frame 32x32");
+        do_reset;
+        test_pattern <= PAT_CHECKER;
+        set_input_timing(32, 32);
+        set_output_timing(128, 128);
+        wait_frames(6);
+
+        run_test(34, "Tall narrow 160x480");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_V;
+        set_input_timing(160, 480);
+        set_output_timing(320, 960);
+        wait_frames(2);
+
+        run_test(35, "Wide short 640x120");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(640, 120);
+        set_output_timing(1280, 240);
         wait_frames(3);
 
         ---------------------------------------------------------
