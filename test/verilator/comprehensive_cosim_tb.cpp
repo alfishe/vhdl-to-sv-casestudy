@@ -9,7 +9,9 @@
 
 #include <verilated.h>
 #include <verilated_vcd_c.h>
+#if VM_COVERAGE
 #include <verilated_cov.h>
+#endif
 #include "Vascal.h"
 
 #include <cstdint>
@@ -289,7 +291,9 @@ public:
     ~ComprehensiveTest() {
         if (trace) { trace->close(); delete trace; }
         if (vhdl_log) fclose(vhdl_log);
+#if VM_COVERAGE
         VerilatedCov::write("coverage.dat");
+#endif
         delete dut;
     }
 
@@ -692,6 +696,55 @@ public:
         for (int i = 0; i < 20; i++) tick();
     }
 
+    // Load polyphase filter with maximum coefficients (0x3FF = 1023)
+    void load_polyphase_max() {
+        for (int i = 0; i < 16; i++) {
+            dut->poly_a = i;
+            dut->poly_dw = 0x3FF;  // Maximum 10-bit value
+            dut->poly_wr = 1;
+            tick(); tick();
+        }
+        dut->poly_wr = 0;
+        for (int i = 0; i < 20; i++) tick();
+    }
+
+    // Load polyphase filter with zero coefficients
+    void load_polyphase_zero() {
+        for (int i = 0; i < 16; i++) {
+            dut->poly_a = i;
+            dut->poly_dw = 0;
+            dut->poly_wr = 1;
+            tick(); tick();
+        }
+        dut->poly_wr = 0;
+        for (int i = 0; i < 20; i++) tick();
+    }
+
+    // Load polyphase filter with high-frequency alternating pattern
+    void load_polyphase_alternating() {
+        for (int i = 0; i < 16; i++) {
+            dut->poly_a = i;
+            dut->poly_dw = (i % 2) ? 0x3FF : 0;  // Alternating max/zero
+            dut->poly_wr = 1;
+            tick(); tick();
+        }
+        dut->poly_wr = 0;
+        for (int i = 0; i < 20; i++) tick();
+    }
+
+    // Load asymmetric polyphase filter
+    void load_polyphase_asymmetric() {
+        // Ramp from low to high
+        for (int i = 0; i < 16; i++) {
+            dut->poly_a = i;
+            dut->poly_dw = (i * 64) & 0x3FF;  // 0, 64, 128, 192, ...
+            dut->poly_wr = 1;
+            tick(); tick();
+        }
+        dut->poly_wr = 0;
+        for (int i = 0; i < 20; i++) tick();
+    }
+
     // Change input timing mid-stream (for resolution change tests)
     void change_input_timing(const Timing& new_t) {
         in_timing = new_t;
@@ -1029,6 +1082,97 @@ public:
             pattern = PAT_GRADIENT_V;
             wait_frames(3);
             disable_mem_stress();
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        comparing = was_comparing;
+
+        // ========== GROUP 12B: POLYPHASE COEFFICIENT EDGE CASES ==========
+        printf("\n=== GROUP 12B: POLYPHASE COEFFICIENT EDGE CASES ===\n");
+        printf("(SV-only tests - extreme coefficient values)\n");
+        was_comparing = comparing;
+        comparing = false;
+
+        // Test 54: Polyphase with maximum coefficients
+        {
+            stats.start_test(54, "Polyphase max coefficients");
+            printf("  [54] Polyphase max coefficients ... ");
+            fflush(stdout);
+            test_phase = 54;
+            load_polyphase_max();
+            do_reset();
+            dut->mode = 0b00100;  // Polyphase
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_CHECKER;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 55: Polyphase with zero coefficients (passthrough-like)
+        {
+            stats.start_test(55, "Polyphase zero coefficients");
+            printf("  [55] Polyphase zero coefficients ... ");
+            fflush(stdout);
+            test_phase = 55;
+            load_polyphase_zero();
+            do_reset();
+            dut->mode = 0b00100;
+            pattern = PAT_GRADIENT_H;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 56: Polyphase with alternating high/low coefficients
+        {
+            stats.start_test(56, "Polyphase alternating coeffs");
+            printf("  [56] Polyphase alternating coeffs ... ");
+            fflush(stdout);
+            test_phase = 56;
+            load_polyphase_alternating();
+            do_reset();
+            dut->mode = 0b00100;
+            pattern = PAT_COLORBARS;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 57: Polyphase with asymmetric filter
+        {
+            stats.start_test(57, "Polyphase asymmetric filter");
+            printf("  [57] Polyphase asymmetric filter ... ");
+            fflush(stdout);
+            test_phase = 57;
+            load_polyphase_asymmetric();
+            do_reset();
+            dut->mode = 0b00100;
+            pattern = PAT_GRADIENT_V;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 58: Polyphase coefficient reload mid-frame
+        {
+            stats.start_test(58, "Polyphase coeff reload");
+            printf("  [58] Polyphase coeff reload ... ");
+            fflush(stdout);
+            test_phase = 58;
+            load_polyphase_flat(128);
+            do_reset();
+            dut->mode = 0b00100;
+            pattern = PAT_CHECKER;
+            wait_frames(1);
+            load_polyphase_lanczos();  // Reload coefficients mid-stream
+            wait_frames(1);
+            load_polyphase_soft();
+            wait_frames(1);
+            load_polyphase_flat(128);  // Restore
             stats.end_test();
             printf("PASS\n");
         }

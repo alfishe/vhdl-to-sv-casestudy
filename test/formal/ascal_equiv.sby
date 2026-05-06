@@ -1,0 +1,30 @@
+[options]
+mode equiv
+depth 20
+
+[engines]
+smtbmc boolector
+# Alternative: smtbmc z3
+# Alternative: smtbmc yices
+
+[script]
+# Read VHDL reference (requires ghdl-yosys-plugin)
+ghdl --std=08 -fsynopsys -fexplicit ../ascal.vhd -e ascal
+rename ascal gold
+
+# Read SystemVerilog implementation
+read_verilog -sv ../ascal.sv
+rename ascal gate
+
+# Prepare for equivalence checking
+prep -flatten -top gold
+prep -flatten -top gate
+
+# Create equivalence check
+equiv_make gold gate equiv
+equiv_simple
+equiv_induct
+
+[files]
+../ascal.vhd
+../ascal.sv

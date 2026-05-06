@@ -307,16 +307,27 @@ regression: verilator
 # Formal Verification Setup
 #------------------------------------------------------------------------------
 
-formal-setup:
-	@echo "Generating formal verification script..."
+FORMAL_DIR := formal
+
+formal-setup: dirs
+	@echo "=== ASCAL Formal Verification Setup ==="
+	@echo ""
+	@echo "Open-source (SymbiYosys):"
+	@echo "  Config: $(FORMAL_DIR)/ascal_equiv.sby"
+	@echo "  Run:    sby -f $(FORMAL_DIR)/ascal_equiv.sby"
+	@echo "  Docs:   $(FORMAL_DIR)/README.md"
+	@echo ""
+	@echo "Commercial (Synopsys Formality):"
 	@echo "# Synopsys Formality script" > $(BUILD_DIR)/formality.tcl
 	@echo "set_ref_design -vhdl {$(VHDL_SRC)}" >> $(BUILD_DIR)/formality.tcl
 	@echo "set_impl_design -sv {$(SV_SRC)}" >> $(BUILD_DIR)/formality.tcl
 	@echo "set_top ascal" >> $(BUILD_DIR)/formality.tcl
 	@echo "verify" >> $(BUILD_DIR)/formality.tcl
-	@echo "Script written to $(BUILD_DIR)/formality.tcl"
+	@echo "  Script: $(BUILD_DIR)/formality.tcl"
+	@echo "  Run:    fm_shell -f $(BUILD_DIR)/formality.tcl"
 	@echo ""
-	@echo "Run with: fm_shell -f $(BUILD_DIR)/formality.tcl"
+	@echo "Note: Full formal equivalence requires significant compute resources."
+	@echo "Co-simulation (make cosim) provides practical equivalence verification."
 
 #------------------------------------------------------------------------------
 # Code Coverage
