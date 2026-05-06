@@ -831,6 +831,48 @@ begin
         wait_frames(3);
 
         ---------------------------------------------------------
+        -- GROUP 12: MEMORY BANDWIDTH STRESS (SV-only tests)
+        -- These run in SV with random waitrequest injection
+        -- VHDL runs equivalent timing to keep logs synchronized
+        ---------------------------------------------------------
+        report "=== GROUP 12: MEMORY BANDWIDTH STRESS ===";
+
+        run_test(36, "Light mem contention 10%");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(37, "Moderate mem contention 25%");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        wait_frames(3);
+
+        run_test(38, "Heavy mem contention 50%");
+        do_reset;
+        test_pattern <= PAT_CHECKER;
+        wait_frames(4);
+
+        run_test(39, "Mem stress + 4x upscale");
+        do_reset;
+        mode <= "00011";
+        set_input_timing(256, 224);
+        set_output_timing(1024, 896);
+        test_pattern <= PAT_COLORBARS;
+        wait_frames(2);
+
+        run_test(40, "Mem stress + polyphase");
+        do_reset;
+        mode <= "00100";
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        test_pattern <= PAT_GRADIENT_V;
+        wait_frames(3);
+
+        ---------------------------------------------------------
         report "=== All tests completed ===";
         report "Total tests: " & integer'image(total_tests);
         report "Total cycles: " & integer'image(cycle_count);
