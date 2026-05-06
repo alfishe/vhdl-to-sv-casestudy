@@ -304,6 +304,34 @@ regression: verilator
 	done
 
 #------------------------------------------------------------------------------
+# VCD Waveform Regression
+#------------------------------------------------------------------------------
+
+VCD_GOLDEN := $(GOLDEN_DIR)/sv_comprehensive.vcd
+
+vcd-golden: dirs $(BUILD_DIR)/Vascal_comprehensive
+	@echo "Generating golden VCD waveform..."
+	@mkdir -p $(GOLDEN_DIR)
+	$(BUILD_DIR)/Vascal_comprehensive --trace
+	@mv $(BUILD_DIR)/sv_comprehensive.vcd $(VCD_GOLDEN)
+	@echo "Golden VCD saved: $(VCD_GOLDEN)"
+
+vcd-regression: dirs $(BUILD_DIR)/Vascal_comprehensive
+	@echo "Running VCD waveform regression..."
+	@if [ ! -f $(VCD_GOLDEN) ]; then \
+		echo "ERROR: Golden VCD not found. Run 'make vcd-golden' first."; \
+		exit 1; \
+	fi
+	$(BUILD_DIR)/Vascal_comprehensive --trace
+	@echo "Comparing VCD waveforms..."
+	@if diff -q $(VCD_GOLDEN) $(BUILD_DIR)/sv_comprehensive.vcd > /dev/null 2>&1; then \
+		echo "VCD REGRESSION: PASS - Waveforms match exactly"; \
+	else \
+		echo "VCD REGRESSION: DIFFER - Waveforms have differences"; \
+		echo "Run: diff $(VCD_GOLDEN) $(BUILD_DIR)/sv_comprehensive.vcd | head -100"; \
+	fi
+
+#------------------------------------------------------------------------------
 # Formal Verification Setup
 #------------------------------------------------------------------------------
 
