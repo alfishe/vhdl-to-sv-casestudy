@@ -1456,6 +1456,114 @@ public:
 
         comparing = was_comparing;
 
+        // ========== GROUP 16: ADDITIONAL EDGE CASES ==========
+        printf("\n=== GROUP 16: ADDITIONAL EDGE CASES ===\n");
+        printf("(SV-only tests - stress and boundary conditions)\n");
+        was_comparing = comparing;
+        comparing = false;
+
+        // Test 59: Clock enable gating stress
+        {
+            stats.start_test(59, "Clock enable gating");
+            printf("  [59] Clock enable gating ... ");
+            fflush(stdout);
+            test_phase = 59;
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            // Toggle clock enable rapidly
+            for (int i = 0; i < 1000; i++) {
+                dut->i_ce = (i % 3 != 0);  // Disable every 3rd cycle
+                dut->o_ce = (i % 5 != 0);  // Disable every 5th cycle
+                tick(); tick();
+            }
+            dut->i_ce = 1;
+            dut->o_ce = 1;
+            wait_frames(2);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 60: Back-to-back mode changes without reset
+        {
+            stats.start_test(60, "Back-to-back mode changes");
+            printf("  [60] Back-to-back mode changes ... ");
+            fflush(stdout);
+            test_phase = 60;
+            do_reset();
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_GRADIENT_H;
+            // Rapid mode switching every few cycles (no reset between)
+            for (int i = 0; i < 500; i++) {
+                dut->mode = i % 5;
+                for (int j = 0; j < 100; j++) tick();
+            }
+            wait_frames(2);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 61: Format switching stress
+        {
+            stats.start_test(61, "Format switching stress");
+            printf("  [61] Format switching stress ... ");
+            fflush(stdout);
+            test_phase = 61;
+            do_reset();
+            dut->mode = 0b00001;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_CHECKER;
+            // Cycle through formats
+            for (int cycle = 0; cycle < 20; cycle++) {
+                dut->format = cycle % 4;  // 0-3: different formats
+                wait_frames(2);
+            }
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 62: Single line frame
+        {
+            stats.start_test(62, "Single line frame");
+            printf("  [62] Single line frame ... ");
+            fflush(stdout);
+            test_phase = 62;
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 1);  // Single line input
+            set_output_timing(make_timing(640, 2));  // 2x vertical
+            pattern = PAT_GRADIENT_H;
+            wait_frames(5);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 63: Very wide frame
+        {
+            stats.start_test(63, "Very wide frame");
+            printf("  [63] Very wide frame ... ");
+            fflush(stdout);
+            test_phase = 63;
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(640, 32);  // Wide, short
+            set_output_timing(make_timing(1280, 64));
+            pattern = PAT_COLORBARS;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        comparing = was_comparing;
+
         printf("\n=== All Tests Complete ===\n");
         printf("Total tests: %d, Cycles: %d, Frames: %d\n",
                (int)stats.test_results.size(), cycle_count, frame_count);
