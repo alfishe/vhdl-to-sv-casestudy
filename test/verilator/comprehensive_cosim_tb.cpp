@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <chrono>
 #include <map>
 #include <vector>
 #include <fstream>
@@ -56,6 +58,8 @@ struct TestResult {
     uint64_t pixel_mm;
     uint64_t sync_mm;
     uint64_t comparisons;
+    uint64_t cycles;
+    double elapsed_ms;
     bool passed;
 };
 
@@ -69,14 +73,26 @@ struct Stats {
     std::vector<TestResult> test_results;
     int tests_passed = 0;
     int tests_failed = 0;
+    std::chrono::steady_clock::time_point test_start_time;
+    std::chrono::steady_clock::time_point suite_start_time;
+    uint64_t test_start_cycles = 0;
 
-    void start_test(int id, const std::string& name) {
-        test_results.push_back({id, name, 0, 0, 0, true});
+    void start_suite() {
+        suite_start_time = std::chrono::steady_clock::now();
     }
 
-    void end_test() {
+    void start_test(int id, const std::string& name) {
+        test_results.push_back({id, name, 0, 0, 0, 0, 0.0, true});
+        test_start_time = std::chrono::steady_clock::now();
+    }
+
+    void end_test(uint64_t total_cycles) {
         if (!test_results.empty()) {
             auto& t = test_results.back();
+            auto now = std::chrono::steady_clock::now();
+            t.elapsed_ms = std::chrono::duration<double, std::milli>(now - test_start_time).count();
+            t.cycles = total_cycles - test_start_cycles;
+            test_start_cycles = total_cycles;
             t.passed = (t.pixel_mm == 0);  // Pass if no pixel mismatches
             if (t.passed) tests_passed++; else tests_failed++;
         }
@@ -97,7 +113,11 @@ struct Stats {
         if (!test_results.empty()) test_results.back().comparisons++;
     }
 
-    void print() {
+    void print(uint64_t total_cycles, int total_frames) {
+        auto now = std::chrono::steady_clock::now();
+        double total_elapsed_ms = std::chrono::duration<double, std::milli>(now - suite_start_time).count();
+        double total_elapsed_s = total_elapsed_ms / 1000.0;
+
         printf("\n");
         printf("╔══════════════════════════════════════════════════════════════════╗\n");
         printf("║              COMPREHENSIVE CO-SIMULATION RESULTS                 ║\n");
@@ -122,6 +142,30 @@ struct Stats {
         else
             printf("\n✗ Co-simulation FAILED - %d tests failed, %llu pixel mismatches\n",
                    tests_failed, pixel_mm);
+
+        // Performance benchmarks
+        printf("\n=== Performance Benchmarks ===\n");
+        printf("Total simulation time: %.2f seconds\n", total_elapsed_s);
+        printf("Total cycles: %llu\n", (unsigned long long)total_cycles);
+        printf("Total frames: %d\n", total_frames);
+        printf("Simulation speed: %.2f MHz (%.2f cycles/sec)\n",
+               (total_cycles / total_elapsed_s) / 1e6,
+               total_cycles / total_elapsed_s);
+        printf("Frame rate: %.1f frames/sec\n", total_frames / total_elapsed_s);
+        printf("\nSlowest tests:\n");
+
+        // Sort by elapsed time to find slowest
+        std::vector<const TestResult*> sorted;
+        for (const auto& t : test_results) sorted.push_back(&t);
+        std::sort(sorted.begin(), sorted.end(),
+                  [](const TestResult* a, const TestResult* b) { return a->elapsed_ms > b->elapsed_ms; });
+
+        for (int i = 0; i < 5 && i < (int)sorted.size(); i++) {
+            printf("  %2d. %-35s %7.0f ms (%lluM cycles)\n",
+                   sorted[i]->id, sorted[i]->name.c_str(),
+                   sorted[i]->elapsed_ms,
+                   (unsigned long long)(sorted[i]->cycles / 1000000));
+        }
     }
 };
 
@@ -606,7 +650,7 @@ public:
         i_hcnt = i_vcnt = 0;
         wait_frames(frames);
 
-        stats.end_test();
+        stats.end_test(cycle_count);
 
         auto& result = stats.test_results.back();
         if (result.passed) {
@@ -755,6 +799,7 @@ public:
         printf("=== ASCAL Comprehensive Co-Simulation Test Suite ===\n\n");
         printf("Testing ALL interpolation modes, formats, and configurations\n\n");
 
+        stats.start_suite();
         init();
         initial_reset();  // Match VHDL: 500ns reset + 200ns post
         init_polyphase(); // Match VHDL: polyphase init at test_phase 0
@@ -946,7 +991,7 @@ public:
             // Change input resolution mid-stream
             change_input_timing(make_input_timing(256, 224));
             wait_frames(2);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("%s\n", stats.test_results.back().passed ? "PASS" : "FAIL");
         }
 
@@ -964,7 +1009,7 @@ public:
                 in_timing = (toggle % 2 == 0) ? make_input_timing(320, 240) : make_input_timing(256, 224);
                 wait_frames(1);
             }
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("%s\n", stats.test_results.back().passed ? "PASS" : "FAIL");
         }
 
@@ -1010,7 +1055,7 @@ public:
             pattern = PAT_COLORBARS;
             wait_frames(3);
             disable_mem_stress();
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1028,7 +1073,7 @@ public:
             pattern = PAT_GRADIENT_H;
             wait_frames(3);
             disable_mem_stress();
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1046,7 +1091,7 @@ public:
             pattern = PAT_CHECKER;
             wait_frames(4);  // More frames to stress test
             disable_mem_stress();
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1064,7 +1109,7 @@ public:
             pattern = PAT_COLORBARS;
             wait_frames(2);
             disable_mem_stress();
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1082,7 +1127,7 @@ public:
             pattern = PAT_GRADIENT_V;
             wait_frames(3);
             disable_mem_stress();
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1108,7 +1153,7 @@ public:
             set_output_timing(make_timing(640, 480));
             pattern = PAT_CHECKER;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1123,7 +1168,7 @@ public:
             dut->mode = 0b00100;
             pattern = PAT_GRADIENT_H;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1138,7 +1183,7 @@ public:
             dut->mode = 0b00100;
             pattern = PAT_COLORBARS;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1153,7 +1198,7 @@ public:
             dut->mode = 0b00100;
             pattern = PAT_GRADIENT_V;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1173,7 +1218,7 @@ public:
             load_polyphase_soft();
             wait_frames(1);
             load_polyphase_flat(128);  // Restore
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1200,7 +1245,7 @@ public:
             set_output_timing(make_timing(640, 480));
             pattern = PAT_GRADIENT_H;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1215,7 +1260,7 @@ public:
             dut->pal_n = 0;
             pattern = PAT_COLORBARS;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1230,7 +1275,7 @@ public:
             dut->pal_n = 1;  // Use palette 2
             pattern = PAT_GRADIENT_V;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1245,7 +1290,7 @@ public:
             dut->pal_n = 1;
             pattern = PAT_CHECKER;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1265,7 +1310,7 @@ public:
             wait_frames(1);
             dut->pal_n = 0;  // Switch back
             wait_frames(1);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1294,7 +1339,7 @@ public:
             set_output_timing(make_timing(640, 480));
             wait_frames(3);
             dut->o_fb_ena = 0;
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1315,7 +1360,7 @@ public:
             set_output_timing(make_timing(512, 448));
             wait_frames(3);
             dut->o_fb_ena = 0;
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1336,7 +1381,7 @@ public:
             set_output_timing(make_timing(640, 480));
             wait_frames(3);
             dut->o_fb_ena = 0;
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1357,7 +1402,7 @@ public:
             set_output_timing(make_timing(640, 480));
             wait_frames(3);
             dut->o_fb_ena = 0;
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1385,7 +1430,7 @@ public:
             // Switch back to live
             dut->o_fb_ena = 0;
             wait_frames(1);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1410,7 +1455,7 @@ public:
             set_output_timing(make_timing(640, 480));
             pattern = PAT_COLORBARS;
             wait_frames(100);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS (100 frames)\n");
         }
 
@@ -1430,7 +1475,7 @@ public:
                 dut->mode = cycle % 5;  // 0-4: all interp modes
                 wait_frames(5);
             }
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS (100 frames)\n");
         }
 
@@ -1450,7 +1495,7 @@ public:
                 in_timing = (cycle % 2 == 0) ? make_input_timing(320, 240) : make_input_timing(256, 224);
                 wait_frames(4);
             }
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS (100 frames)\n");
         }
 
@@ -1483,7 +1528,7 @@ public:
             dut->i_ce = 1;
             dut->o_ce = 1;
             wait_frames(2);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1504,7 +1549,7 @@ public:
                 for (int j = 0; j < 100; j++) tick();
             }
             wait_frames(2);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1524,7 +1569,7 @@ public:
                 dut->format = cycle % 4;  // 0-3: different formats
                 wait_frames(2);
             }
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1541,7 +1586,7 @@ public:
             set_output_timing(make_timing(640, 2));  // 2x vertical
             pattern = PAT_GRADIENT_H;
             wait_frames(5);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1558,7 +1603,7 @@ public:
             set_output_timing(make_timing(1280, 64));
             pattern = PAT_COLORBARS;
             wait_frames(3);
-            stats.end_test();
+            stats.end_test(cycle_count);
             printf("PASS\n");
         }
 
@@ -1588,7 +1633,7 @@ int main(int argc, char** argv) {
     test.load_vhdl_log(vhdl_log);
 
     test.run_all_tests();
-    test.stats.print();
+    test.stats.print(test.cycle_count, test.frame_count);
 
     // Return failure if any pixel mismatches found
     return (test.stats.pixel_mm > 0 || test.stats.tests_failed > 0) ? 1 : 0;
