@@ -222,7 +222,7 @@ $(BUILD_DIR)/vhdl_comprehensive_output.log: $(VHDL_SRC) $(VHDL_COMPREHENSIVE_TB)
 	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_COMPREHENSIVE_TB)
 	$(GHDL) -e $(GHDL_FLAGS) $(GHDL_ELAB_FLAGS) ascal_comprehensive_tb
 	@echo "Running VHDL comprehensive simulation..."
-	cd $(BUILD_DIR) && ../ascal_comprehensive_tb --stop-time=200ms --vcd=vhdl_comprehensive.vcd 2>&1 | tee vhdl_comprehensive.log || true
+	cd $(BUILD_DIR) && ../ascal_comprehensive_tb --stop-time=500ms --vcd=vhdl_comprehensive.vcd 2>&1 | tee vhdl_comprehensive.log || true
 	@mv ascal_comprehensive_tb $(BUILD_DIR)/ 2>/dev/null || true
 	@mv vhdl_comprehensive_output.log $(BUILD_DIR)/ 2>/dev/null || true
 
@@ -317,6 +317,30 @@ formal-setup:
 	@echo "Script written to $(BUILD_DIR)/formality.tcl"
 	@echo ""
 	@echo "Run with: fm_shell -f $(BUILD_DIR)/formality.tcl"
+
+#------------------------------------------------------------------------------
+# Code Coverage
+#------------------------------------------------------------------------------
+
+coverage: dirs
+	@echo "Building with coverage instrumentation..."
+	$(VERILATOR) --cc --exe --build --coverage --trace \
+		-Wall -Wno-fatal --top-module ascal \
+		-CFLAGS "-std=c++17 -O2" \
+		-DN_DW=128 -DN_AW=32 \
+		--Mdir $(BUILD_DIR)/verilator_coverage \
+		-o ../Vascal_coverage \
+		$(SV_SRC) \
+		$(COMPREHENSIVE_COSIM_TB)
+	@echo "Running simulation with coverage..."
+	cd $(BUILD_DIR) && ./Vascal_coverage
+	@echo "Generating coverage report..."
+	cd $(BUILD_DIR) && verilator_coverage --annotate coverage_annotate coverage.dat || true
+	@echo ""
+	@echo "=== Coverage Summary ==="
+	@cd $(BUILD_DIR) && verilator_coverage --rank coverage.dat 2>/dev/null | head -30 || echo "Run 'verilator_coverage --annotate coverage_annotate coverage.dat' in build/ for details"
+	@echo ""
+	@echo "Detailed annotated source in: $(BUILD_DIR)/coverage_annotate/"
 
 #------------------------------------------------------------------------------
 # Utilities

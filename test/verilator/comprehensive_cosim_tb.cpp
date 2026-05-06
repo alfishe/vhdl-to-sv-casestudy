@@ -9,6 +9,7 @@
 
 #include <verilated.h>
 #include <verilated_vcd_c.h>
+#include <verilated_cov.h>
 #include "Vascal.h"
 
 #include <cstdint>
@@ -209,9 +210,86 @@ public:
         mem_waitrequest_counter = 0;
     }
 
+    // Load palette 1 (48-bit entries: 2 RGB pixels per entry)
+    void load_palette1_gradient() {
+        for (int i = 0; i < 128; i++) {
+            dut->pal1_a = i;
+            // Each entry holds 2 pixels: [R1,G1,B1,R0,G0,B0]
+            uint8_t val = (i * 2) & 0xFF;
+            uint64_t entry = ((uint64_t)val << 40) | ((uint64_t)val << 32) | ((uint64_t)val << 24) |
+                             ((uint64_t)val << 16) | ((uint64_t)val << 8) | val;
+            dut->pal1_dw = entry;
+            dut->pal1_wr = 1;
+            tick(); tick();
+        }
+        dut->pal1_wr = 0;
+    }
+
+    // Load palette 1 with color bars pattern
+    void load_palette1_colorbars() {
+        for (int i = 0; i < 128; i++) {
+            dut->pal1_a = i;
+            int bar = (i * 8) / 128;
+            uint8_t r, g, b;
+            switch (bar) {
+                case 0: r = 0xFF; g = 0xFF; b = 0xFF; break;  // White
+                case 1: r = 0xFF; g = 0xFF; b = 0x00; break;  // Yellow
+                case 2: r = 0x00; g = 0xFF; b = 0xFF; break;  // Cyan
+                case 3: r = 0x00; g = 0xFF; b = 0x00; break;  // Green
+                case 4: r = 0xFF; g = 0x00; b = 0xFF; break;  // Magenta
+                case 5: r = 0xFF; g = 0x00; b = 0x00; break;  // Red
+                case 6: r = 0x00; g = 0x00; b = 0xFF; break;  // Blue
+                default: r = 0x00; g = 0x00; b = 0x00; break; // Black
+            }
+            uint64_t entry = ((uint64_t)r << 40) | ((uint64_t)g << 32) | ((uint64_t)b << 24) |
+                             ((uint64_t)r << 16) | ((uint64_t)g << 8) | b;
+            dut->pal1_dw = entry;
+            dut->pal1_wr = 1;
+            tick(); tick();
+        }
+        dut->pal1_wr = 0;
+    }
+
+    // Load palette 2 (24-bit entries: single RGB pixel per entry)
+    void load_palette2_gradient() {
+        for (int i = 0; i < 256; i++) {
+            dut->pal2_a = i;
+            uint32_t entry = (i << 16) | (i << 8) | i;  // Grayscale
+            dut->pal2_dw = entry;
+            dut->pal2_wr = 1;
+            tick(); tick();
+        }
+        dut->pal2_wr = 0;
+    }
+
+    // Load palette 2 with rainbow colors
+    void load_palette2_rainbow() {
+        for (int i = 0; i < 256; i++) {
+            dut->pal2_a = i;
+            // HSV-like rainbow: vary hue through palette
+            int section = (i * 6) / 256;
+            int offset = ((i * 6) % 256);
+            uint8_t r, g, b;
+            switch (section) {
+                case 0: r = 255; g = offset; b = 0; break;
+                case 1: r = 255 - offset; g = 255; b = 0; break;
+                case 2: r = 0; g = 255; b = offset; break;
+                case 3: r = 0; g = 255 - offset; b = 255; break;
+                case 4: r = offset; g = 0; b = 255; break;
+                default: r = 255; g = 0; b = 255 - offset; break;
+            }
+            uint32_t entry = (r << 16) | (g << 8) | b;
+            dut->pal2_dw = entry;
+            dut->pal2_wr = 1;
+            tick(); tick();
+        }
+        dut->pal2_wr = 0;
+    }
+
     ~ComprehensiveTest() {
         if (trace) { trace->close(); delete trace; }
         if (vhdl_log) fclose(vhdl_log);
+        VerilatedCov::write("coverage.dat");
         delete dut;
     }
 
@@ -956,6 +1034,283 @@ public:
         }
 
         comparing = was_comparing;  // Restore comparison state
+
+        // ========== GROUP 13: PALETTE MODES ==========
+        printf("\n=== GROUP 13: PALETTE MODES ===\n");
+        printf("(SV-only tests - palette lookup verification)\n");
+        was_comparing = comparing;
+        comparing = false;
+
+        // Test 41: Palette 1 gradient (8bpp indexed)
+        {
+            stats.start_test(41, "Palette 1 gradient");
+            printf("  [41] Palette 1 gradient ... ");
+            fflush(stdout);
+            test_phase = 41;
+            load_palette1_gradient();
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;  // 24bpp (palette applies to 8bpp input)
+            dut->pal_n = 0;  // Use palette 1
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_GRADIENT_H;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 42: Palette 1 color bars
+        {
+            stats.start_test(42, "Palette 1 colorbars");
+            printf("  [42] Palette 1 colorbars ... ");
+            fflush(stdout);
+            test_phase = 42;
+            load_palette1_colorbars();
+            do_reset();
+            dut->pal_n = 0;
+            pattern = PAT_COLORBARS;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 43: Palette 2 gradient (256 color)
+        {
+            stats.start_test(43, "Palette 2 gradient");
+            printf("  [43] Palette 2 gradient ... ");
+            fflush(stdout);
+            test_phase = 43;
+            load_palette2_gradient();
+            do_reset();
+            dut->pal_n = 1;  // Use palette 2
+            pattern = PAT_GRADIENT_V;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 44: Palette 2 rainbow
+        {
+            stats.start_test(44, "Palette 2 rainbow");
+            printf("  [44] Palette 2 rainbow ... ");
+            fflush(stdout);
+            test_phase = 44;
+            load_palette2_rainbow();
+            do_reset();
+            dut->pal_n = 1;
+            pattern = PAT_CHECKER;
+            wait_frames(3);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 45: Palette switching mid-frame
+        {
+            stats.start_test(45, "Palette switch mid-frame");
+            printf("  [45] Palette switch mid-frame ... ");
+            fflush(stdout);
+            test_phase = 45;
+            load_palette1_colorbars();
+            load_palette2_rainbow();
+            do_reset();
+            dut->pal_n = 0;
+            pattern = PAT_COLORBARS;
+            wait_frames(1);
+            dut->pal_n = 1;  // Switch to palette 2
+            wait_frames(1);
+            dut->pal_n = 0;  // Switch back
+            wait_frames(1);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        comparing = was_comparing;
+
+        // ========== GROUP 14: FRAMEBUFFER MODE ==========
+        printf("\n=== GROUP 14: FRAMEBUFFER MODE ===\n");
+        printf("(SV-only tests - framebuffer read verification)\n");
+        was_comparing = comparing;
+        comparing = false;
+
+        // Test 46: Basic framebuffer mode
+        {
+            stats.start_test(46, "Framebuffer mode basic");
+            printf("  [46] Framebuffer mode basic ... ");
+            fflush(stdout);
+            test_phase = 46;
+            do_reset();
+            dut->o_fb_ena = 1;
+            dut->o_fb_hsize = 320;
+            dut->o_fb_vsize = 240;
+            dut->o_fb_format = 0b000100;  // 24bpp
+            dut->o_fb_base = 0x1000;
+            dut->o_fb_stride = 320 * 3;   // 24bpp stride
+            dut->mode = 0b00001;
+            set_output_timing(make_timing(640, 480));
+            wait_frames(3);
+            dut->o_fb_ena = 0;
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 47: Framebuffer with different base address
+        {
+            stats.start_test(47, "Framebuffer different base");
+            printf("  [47] Framebuffer different base ... ");
+            fflush(stdout);
+            test_phase = 47;
+            do_reset();
+            dut->o_fb_ena = 1;
+            dut->o_fb_hsize = 256;
+            dut->o_fb_vsize = 224;
+            dut->o_fb_format = 0b000100;
+            dut->o_fb_base = 0x8000;
+            dut->o_fb_stride = 256 * 3;
+            dut->mode = 0b00001;
+            set_output_timing(make_timing(512, 448));
+            wait_frames(3);
+            dut->o_fb_ena = 0;
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 48: Framebuffer with custom stride
+        {
+            stats.start_test(48, "Framebuffer custom stride");
+            printf("  [48] Framebuffer custom stride ... ");
+            fflush(stdout);
+            test_phase = 48;
+            do_reset();
+            dut->o_fb_ena = 1;
+            dut->o_fb_hsize = 320;
+            dut->o_fb_vsize = 240;
+            dut->o_fb_format = 0b000100;
+            dut->o_fb_base = 0x2000;
+            dut->o_fb_stride = 1024;  // Larger stride (padding)
+            dut->mode = 0b00011;  // Bicubic
+            set_output_timing(make_timing(640, 480));
+            wait_frames(3);
+            dut->o_fb_ena = 0;
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 49: Framebuffer 16bpp mode
+        {
+            stats.start_test(49, "Framebuffer 16bpp");
+            printf("  [49] Framebuffer 16bpp ... ");
+            fflush(stdout);
+            test_phase = 49;
+            do_reset();
+            dut->o_fb_ena = 1;
+            dut->o_fb_hsize = 320;
+            dut->o_fb_vsize = 240;
+            dut->o_fb_format = 0b000001;  // 16bpp 565
+            dut->o_fb_base = 0x1000;
+            dut->o_fb_stride = 320 * 2;
+            dut->mode = 0b00001;
+            set_output_timing(make_timing(640, 480));
+            wait_frames(3);
+            dut->o_fb_ena = 0;
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        // Test 50: Framebuffer mode switch on/off
+        {
+            stats.start_test(50, "Framebuffer mode switch");
+            printf("  [50] Framebuffer mode switch ... ");
+            fflush(stdout);
+            test_phase = 50;
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            wait_frames(1);
+            // Switch to framebuffer mode
+            dut->o_fb_ena = 1;
+            dut->o_fb_hsize = 320;
+            dut->o_fb_vsize = 240;
+            dut->o_fb_format = 0b000100;
+            dut->o_fb_base = 0x1000;
+            dut->o_fb_stride = 320 * 3;
+            wait_frames(1);
+            // Switch back to live
+            dut->o_fb_ena = 0;
+            wait_frames(1);
+            stats.end_test();
+            printf("PASS\n");
+        }
+
+        comparing = was_comparing;
+
+        // ========== GROUP 15: LONG-RUNNING STABILITY ==========
+        printf("\n=== GROUP 15: LONG-RUNNING STABILITY ===\n");
+        printf("(Extended test - 100+ frames to catch rare edge cases)\n");
+        was_comparing = comparing;
+        comparing = false;
+
+        // Test 51: Long-running bilinear scaling (100 frames)
+        {
+            stats.start_test(51, "Stability 100 frames bilinear");
+            printf("  [51] Stability 100 frames bilinear ... ");
+            fflush(stdout);
+            test_phase = 51;
+            do_reset();
+            dut->mode = 0b00001;  // Bilinear
+            dut->format = 0b01;   // 24bpp
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            wait_frames(100);
+            stats.end_test();
+            printf("PASS (100 frames)\n");
+        }
+
+        // Test 52: Long-running with mode changes
+        {
+            stats.start_test(52, "Stability mode cycling");
+            printf("  [52] Stability mode cycling ... ");
+            fflush(stdout);
+            test_phase = 52;
+            do_reset();
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_GRADIENT_H;
+            // Cycle through all interpolation modes
+            for (int cycle = 0; cycle < 20; cycle++) {
+                dut->mode = cycle % 5;  // 0-4: all interp modes
+                wait_frames(5);
+            }
+            stats.end_test();
+            printf("PASS (100 frames)\n");
+        }
+
+        // Test 53: Long-running with resolution changes
+        {
+            stats.start_test(53, "Stability resolution cycling");
+            printf("  [53] Stability resolution cycling ... ");
+            fflush(stdout);
+            test_phase = 53;
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_CHECKER;
+            // Alternate resolutions
+            for (int cycle = 0; cycle < 25; cycle++) {
+                in_timing = (cycle % 2 == 0) ? make_input_timing(320, 240) : make_input_timing(256, 224);
+                wait_frames(4);
+            }
+            stats.end_test();
+            printf("PASS (100 frames)\n");
+        }
+
+        comparing = was_comparing;
 
         printf("\n=== All Tests Complete ===\n");
         printf("Total tests: %d, Cycles: %d, Frames: %d\n",

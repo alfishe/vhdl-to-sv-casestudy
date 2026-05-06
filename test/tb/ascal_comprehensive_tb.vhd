@@ -494,6 +494,78 @@ begin
             load_polyphase_flat(128);
         end procedure;
 
+        -- Palette loading procedures
+        procedure load_palette1_gradient is
+            variable val : unsigned(7 downto 0);
+        begin
+            for i in 0 to 127 loop
+                pal1_a <= to_unsigned(i, 7);
+                val := to_unsigned((i * 2) mod 256, 8);
+                pal1_dw <= val & val & val & val & val & val;
+                pal1_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            pal1_wr <= '0';
+        end procedure;
+
+        procedure load_palette1_colorbars is
+            variable bar : natural;
+            variable r, g, b : unsigned(7 downto 0);
+        begin
+            for i in 0 to 127 loop
+                pal1_a <= to_unsigned(i, 7);
+                bar := (i * 8) / 128;
+                case bar is
+                    when 0 => r := x"FF"; g := x"FF"; b := x"FF";
+                    when 1 => r := x"FF"; g := x"FF"; b := x"00";
+                    when 2 => r := x"00"; g := x"FF"; b := x"FF";
+                    when 3 => r := x"00"; g := x"FF"; b := x"00";
+                    when 4 => r := x"FF"; g := x"00"; b := x"FF";
+                    when 5 => r := x"FF"; g := x"00"; b := x"00";
+                    when 6 => r := x"00"; g := x"00"; b := x"FF";
+                    when others => r := x"00"; g := x"00"; b := x"00";
+                end case;
+                pal1_dw <= r & g & b & r & g & b;
+                pal1_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            pal1_wr <= '0';
+        end procedure;
+
+        procedure load_palette2_gradient is
+        begin
+            for i in 0 to 255 loop
+                pal2_a <= to_unsigned(i, 8);
+                pal2_dw <= to_unsigned(i, 8) & to_unsigned(i, 8) & to_unsigned(i, 8);
+                pal2_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            pal2_wr <= '0';
+        end procedure;
+
+        procedure load_palette2_rainbow is
+            variable section, offset_v : natural;
+            variable r, g, b : unsigned(7 downto 0);
+        begin
+            for i in 0 to 255 loop
+                pal2_a <= to_unsigned(i, 8);
+                section := (i * 6) / 256;
+                offset_v := (i * 6) mod 256;
+                case section is
+                    when 0 => r := x"FF"; g := to_unsigned(offset_v, 8); b := x"00";
+                    when 1 => r := to_unsigned(255 - offset_v, 8); g := x"FF"; b := x"00";
+                    when 2 => r := x"00"; g := x"FF"; b := to_unsigned(offset_v, 8);
+                    when 3 => r := x"00"; g := to_unsigned(255 - offset_v, 8); b := x"FF";
+                    when 4 => r := to_unsigned(offset_v, 8); g := x"00"; b := x"FF";
+                    when others => r := x"FF"; g := x"00"; b := to_unsigned(255 - offset_v, 8);
+                end case;
+                pal2_dw <= r & g & b;
+                pal2_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            pal2_wr <= '0';
+        end procedure;
+
         procedure do_reset is
         begin
             reset_na <= '0';
@@ -873,6 +945,170 @@ begin
         wait_frames(3);
 
         ---------------------------------------------------------
+        -- GROUP 13: PALETTE MODES
+        ---------------------------------------------------------
+        report "=== GROUP 13: PALETTE MODES ===";
+
+        run_test(41, "Palette 1 gradient");
+        load_palette1_gradient;
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        pal_n <= '0';
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(42, "Palette 1 colorbars");
+        load_palette1_colorbars;
+        do_reset;
+        pal_n <= '0';
+        test_pattern <= PAT_COLORBARS;
+        wait_frames(3);
+
+        run_test(43, "Palette 2 gradient");
+        load_palette2_gradient;
+        do_reset;
+        pal_n <= '1';
+        test_pattern <= PAT_GRADIENT_V;
+        wait_frames(3);
+
+        run_test(44, "Palette 2 rainbow");
+        load_palette2_rainbow;
+        do_reset;
+        pal_n <= '1';
+        test_pattern <= PAT_CHECKER;
+        wait_frames(3);
+
+        run_test(45, "Palette switch mid-frame");
+        load_palette1_colorbars;
+        load_palette2_rainbow;
+        do_reset;
+        pal_n <= '0';
+        test_pattern <= PAT_COLORBARS;
+        wait_frames(1);
+        pal_n <= '1';
+        wait_frames(1);
+        pal_n <= '0';
+        wait_frames(1);
+
+        ---------------------------------------------------------
+        -- GROUP 14: FRAMEBUFFER MODE
+        ---------------------------------------------------------
+        report "=== GROUP 14: FRAMEBUFFER MODE ===";
+
+        run_test(46, "Framebuffer mode basic");
+        do_reset;
+        o_fb_ena <= '1';
+        o_fb_hsize <= 320;
+        o_fb_vsize <= 240;
+        o_fb_format <= "000100";
+        o_fb_base <= x"00001000";
+        o_fb_stride <= to_unsigned(320 * 3, 14);
+        mode <= "00001";
+        set_output_timing(640, 480);
+        wait_frames(3);
+        o_fb_ena <= '0';
+
+        run_test(47, "Framebuffer different base");
+        do_reset;
+        o_fb_ena <= '1';
+        o_fb_hsize <= 256;
+        o_fb_vsize <= 224;
+        o_fb_format <= "000100";
+        o_fb_base <= x"00008000";
+        o_fb_stride <= to_unsigned(256 * 3, 14);
+        mode <= "00001";
+        set_output_timing(512, 448);
+        wait_frames(3);
+        o_fb_ena <= '0';
+
+        run_test(48, "Framebuffer custom stride");
+        do_reset;
+        o_fb_ena <= '1';
+        o_fb_hsize <= 320;
+        o_fb_vsize <= 240;
+        o_fb_format <= "000100";
+        o_fb_base <= x"00002000";
+        o_fb_stride <= to_unsigned(1024, 14);
+        mode <= "00011";
+        set_output_timing(640, 480);
+        wait_frames(3);
+        o_fb_ena <= '0';
+
+        run_test(49, "Framebuffer 16bpp");
+        do_reset;
+        o_fb_ena <= '1';
+        o_fb_hsize <= 320;
+        o_fb_vsize <= 240;
+        o_fb_format <= "000001";
+        o_fb_base <= x"00001000";
+        o_fb_stride <= to_unsigned(320 * 2, 14);
+        mode <= "00001";
+        set_output_timing(640, 480);
+        wait_frames(3);
+        o_fb_ena <= '0';
+
+        run_test(50, "Framebuffer mode switch");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(1);
+        o_fb_ena <= '1';
+        o_fb_hsize <= 320;
+        o_fb_vsize <= 240;
+        o_fb_format <= "000100";
+        o_fb_base <= x"00001000";
+        o_fb_stride <= to_unsigned(320 * 3, 14);
+        wait_frames(1);
+        o_fb_ena <= '0';
+        wait_frames(1);
+
+        ---------------------------------------------------------
+        -- GROUP 15: LONG-RUNNING STABILITY
+        ---------------------------------------------------------
+        report "=== GROUP 15: LONG-RUNNING STABILITY ===";
+
+        run_test(51, "Stability 100 frames bilinear");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(100);
+
+        run_test(52, "Stability mode cycling");
+        do_reset;
+        format <= "01";
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        for cycle in 0 to 19 loop
+            mode <= to_unsigned(cycle mod 5, 5);
+            wait_frames(5);
+        end loop;
+
+        run_test(53, "Stability resolution cycling");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_CHECKER;
+        set_output_timing(640, 480);
+        for cycle in 0 to 24 loop
+            if cycle mod 2 = 0 then
+                set_input_timing(320, 240);
+            else
+                set_input_timing(256, 224);
+            end if;
+            wait_frames(4);
+        end loop;
+
+        ---------------------------------------------------------
         report "=== All tests completed ===";
         report "Total tests: " & integer'image(total_tests);
         report "Total cycles: " & integer'image(cycle_count);
@@ -886,7 +1122,7 @@ begin
     -- Watchdog
     watchdog: process
     begin
-        wait for 200 ms;
+        wait for 500 ms;  -- Extended for long-running stability tests
         if not sim_done then
             report "Timeout" severity failure;
         end if;
