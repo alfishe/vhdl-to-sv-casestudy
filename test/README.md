@@ -96,6 +96,8 @@ sudo pacman -S verilator ghdl
 | `make vcs-compare` | Mixed-language with VCS |
 | `make xrun-compare` | Mixed-language with Xcelium |
 | `make formal-setup` | Setup for formal equivalence checking |
+| `make vcd-golden` | Generate golden VCD waveform reference |
+| `make vcd-regression` | Compare current VCD against golden |
 
 ## Test Suite Overview
 
