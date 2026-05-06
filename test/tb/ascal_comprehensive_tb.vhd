@@ -1,5 +1,6 @@
 -- ascal_comprehensive_tb.vhd - Comprehensive reference testbench
 -- Tests all ASCAL features for VHDL/SV equivalence verification
+-- 63 tests across 17 groups
 --
 -- Test Coverage:
 -- 1. All interpolation modes (Nearest, Bilinear, Sharp Bilinear, Bicubic, Polyphase)
@@ -9,6 +10,8 @@
 -- 5. Triple buffering mode
 -- 6. Framebuffer mode
 -- 7. Palette modes
+-- 8. Polyphase edge cases (max/zero/alternating coefficients)
+-- 9. Clock enable gating, format switching, edge cases
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -478,6 +481,61 @@ begin
             type coeff_array is array (0 to 15) of integer;
             constant coeffs : coeff_array := (32, 48, 64, 96, 128, 160, 192, 224,
                                                224, 192, 160, 128, 96, 64, 48, 32);
+        begin
+            for i in 0 to 15 loop
+                poly_a <= to_unsigned(i, FRAC+4);
+                poly_dw <= to_unsigned(coeffs(i), 10);
+                poly_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            poly_wr <= '0';
+            wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure load_polyphase_max is
+        begin
+            for i in 0 to 2**FRAC - 1 loop
+                poly_a <= to_unsigned(i, FRAC+4);
+                poly_dw <= to_unsigned(1023, 10);
+                poly_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            poly_wr <= '0';
+            wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure load_polyphase_zero is
+        begin
+            for i in 0 to 2**FRAC - 1 loop
+                poly_a <= to_unsigned(i, FRAC+4);
+                poly_dw <= to_unsigned(0, 10);
+                poly_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            poly_wr <= '0';
+            wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure load_polyphase_alternating is
+        begin
+            for i in 0 to 2**FRAC - 1 loop
+                poly_a <= to_unsigned(i, FRAC+4);
+                if i mod 2 = 1 then
+                    poly_dw <= to_unsigned(1023, 10);
+                else
+                    poly_dw <= to_unsigned(0, 10);
+                end if;
+                poly_wr <= '1';
+                wait for CLK_PERIOD;
+            end loop;
+            poly_wr <= '0';
+            wait for CLK_PERIOD * 10;
+        end procedure;
+
+        procedure load_polyphase_asymmetric is
+            type coeff_array is array (0 to 15) of integer;
+            constant coeffs : coeff_array := (512, 384, 256, 128, 64, 32, 16, 8,
+                                               4, 2, 1, 0, 0, 0, 0, 0);
         begin
             for i in 0 to 15 loop
                 poly_a <= to_unsigned(i, FRAC+4);
@@ -1109,6 +1167,113 @@ begin
         end loop;
 
         ---------------------------------------------------------
+        -- GROUP 16: POLYPHASE EDGE CASES
+        ---------------------------------------------------------
+        report "=== GROUP 16: POLYPHASE EDGE CASES ===";
+
+        run_test(54, "Polyphase max coefficients");
+        load_polyphase_max;
+        do_reset;
+        mode <= "00100";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(55, "Polyphase zero coefficients");
+        load_polyphase_zero;
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        wait_frames(3);
+
+        run_test(56, "Polyphase alternating coeffs");
+        load_polyphase_alternating;
+        do_reset;
+        test_pattern <= PAT_CHECKER;
+        wait_frames(3);
+
+        run_test(57, "Polyphase asymmetric filter");
+        load_polyphase_asymmetric;
+        do_reset;
+        test_pattern <= PAT_GRADIENT_V;
+        wait_frames(3);
+
+        run_test(58, "Polyphase coeff reload");
+        load_polyphase_flat(128);
+        do_reset;
+        test_pattern <= PAT_COLORBARS;
+        wait_frames(1);
+        load_polyphase_lanczos;
+        wait_frames(1);
+        load_polyphase_soft;
+        wait_frames(1);
+
+        ---------------------------------------------------------
+        -- GROUP 17: ADDITIONAL EDGE CASES
+        ---------------------------------------------------------
+        report "=== GROUP 17: ADDITIONAL EDGE CASES ===";
+
+        run_test(59, "Clock enable gating");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        for cycle in 0 to 99 loop
+            i_ce <= '0';
+            wait for CLK_PERIOD * 3;
+            i_ce <= '1';
+            wait for CLK_PERIOD * 7;
+            o_ce <= '0';
+            wait for CLK_PERIOD * 2;
+            o_ce <= '1';
+            wait for CLK_PERIOD * 8;
+        end loop;
+        wait_frames(2);
+
+        run_test(60, "Back-to-back mode changes");
+        do_reset;
+        format <= "01";
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        for cycle in 0 to 19 loop
+            mode <= to_unsigned(cycle mod 5, 5);
+            wait for CLK_PERIOD * 100;
+        end loop;
+        wait_frames(2);
+
+        run_test(61, "Format switching stress");
+        do_reset;
+        mode <= "00001";
+        test_pattern <= PAT_CHECKER;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        for cycle in 0 to 29 loop
+            format <= to_unsigned(cycle mod 4, 2);
+            wait for CLK_PERIOD * 50;
+        end loop;
+        wait_frames(2);
+
+        run_test(62, "Single line frame");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 1);
+        set_output_timing(640, 2);
+        wait_frames(10);
+
+        run_test(63, "Very wide frame");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(640, 32);
+        set_output_timing(1280, 64);
+        wait_frames(5);
+
+        ---------------------------------------------------------
         report "=== All tests completed ===";
         report "Total tests: " & integer'image(total_tests);
         report "Total cycles: " & integer'image(cycle_count);
@@ -1122,7 +1287,7 @@ begin
     -- Watchdog
     watchdog: process
     begin
-        wait for 500 ms;  -- Extended for long-running stability tests
+        wait for 600 ms;  -- Extended for long-running stability tests + new edge cases
         if not sim_done then
             report "Timeout" severity failure;
         end if;
