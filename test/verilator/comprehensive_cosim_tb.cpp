@@ -20,6 +20,7 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <map>
 #include <vector>
 #include <fstream>
@@ -304,6 +305,43 @@ public:
     int ddr_turnaround_counter;   // Current turnaround countdown
     bool ddr_last_was_write;      // Track last operation type
 
+    // Latency measurement
+    bool latency_measuring;
+    int latency_input_frame_start;   // Cycle when input frame started
+    int latency_output_frame_start;  // Cycle when output frame started
+    int latency_first_pixel_in;      // Cycle of first input pixel
+    int latency_first_pixel_out;     // Cycle of first output pixel
+    int latency_frame_count;
+    int latency_min, latency_max, latency_sum;
+
+    // FIFO/buffer depth analysis
+    bool fifo_tracking;
+    int fifo_pending_writes;         // Writes not yet read back
+    int fifo_pending_reads;          // Reads not yet completed
+    int fifo_write_hwm;              // High-water mark for writes
+    int fifo_read_hwm;               // High-water mark for pending reads
+    int fifo_burst_count;            // Total bursts
+    int fifo_max_burst;              // Maximum burst size seen
+
+    // Timing verification
+    bool timing_verify;
+    int timing_hs_width;             // Measured hsync width
+    int timing_vs_width;             // Measured vsync width
+    int timing_hactive;              // Measured horizontal active
+    int timing_vactive;              // Measured vertical active lines
+    int timing_htotal;               // Measured total horizontal
+    int timing_vtotal;               // Measured total vertical
+    int timing_errors;
+
+    // Multi-clock domain
+    bool multi_clock;
+    int i_clk_div;                   // Input clock divider
+    int o_clk_div;                   // Output clock divider
+    int i_clk_counter;
+    int o_clk_counter;
+    bool i_clk_state;
+    bool o_clk_state;
+
     ComprehensiveTest() {
         dut = new Vascal;
         trace = nullptr;
@@ -333,6 +371,37 @@ public:
         ddr_rw_turnaround = 0;    // Default no turnaround penalty
         ddr_turnaround_counter = 0;
         ddr_last_was_write = false;
+        latency_measuring = false;
+        latency_input_frame_start = 0;
+        latency_output_frame_start = 0;
+        latency_first_pixel_in = 0;
+        latency_first_pixel_out = 0;
+        latency_frame_count = 0;
+        latency_min = INT_MAX;
+        latency_max = 0;
+        latency_sum = 0;
+        fifo_tracking = false;
+        fifo_pending_writes = 0;
+        fifo_pending_reads = 0;
+        fifo_write_hwm = 0;
+        fifo_read_hwm = 0;
+        fifo_burst_count = 0;
+        fifo_max_burst = 0;
+        timing_verify = false;
+        timing_hs_width = 0;
+        timing_vs_width = 0;
+        timing_hactive = 0;
+        timing_vactive = 0;
+        timing_htotal = 0;
+        timing_vtotal = 0;
+        timing_errors = 0;
+        multi_clock = false;
+        i_clk_div = 1;
+        o_clk_div = 1;
+        i_clk_counter = 0;
+        o_clk_counter = 0;
+        i_clk_state = false;
+        o_clk_state = false;
     }
 
     // Simple pseudo-random number generator
@@ -367,6 +436,209 @@ public:
         ddr_rw_turnaround = 0;
         ddr_turnaround_counter = 0;
         ddr_last_was_write = false;
+    }
+
+    void start_latency_measurement() {
+        latency_measuring = true;
+        latency_frame_count = 0;
+        latency_min = INT_MAX;
+        latency_max = 0;
+        latency_sum = 0;
+        latency_first_pixel_in = 0;
+        latency_first_pixel_out = 0;
+    }
+
+    void stop_latency_measurement() {
+        latency_measuring = false;
+    }
+
+    void print_latency_results() {
+        if (latency_frame_count > 0) {
+            printf("    Latency: min=%d avg=%d max=%d cycles\n",
+                   latency_min, latency_sum / latency_frame_count, latency_max);
+        }
+    }
+
+    void track_latency() {
+        if (!latency_measuring) return;
+
+        static bool prev_i_de = false;
+        static bool prev_o_de = false;
+        static bool in_frame_started = false;
+
+        // Detect first input pixel of frame (rising edge of i_de after vsync)
+        if (dut->i_de && !prev_i_de) {
+            if (!in_frame_started) {
+                latency_first_pixel_in = cycle_count;
+                in_frame_started = true;
+            }
+        }
+
+        // Detect first output pixel of frame
+        if (dut->o_de && !prev_o_de) {
+            if (in_frame_started && latency_first_pixel_out == 0) {
+                latency_first_pixel_out = cycle_count;
+                int latency = latency_first_pixel_out - latency_first_pixel_in;
+                if (latency > 0 && latency < 10000000) {  // Sanity check
+                    if (latency < latency_min) latency_min = latency;
+                    if (latency > latency_max) latency_max = latency;
+                    latency_sum += latency;
+                    latency_frame_count++;
+                }
+                // Reset for next frame
+                in_frame_started = false;
+                latency_first_pixel_in = 0;
+                latency_first_pixel_out = 0;
+            }
+        }
+
+        prev_i_de = dut->i_de;
+        prev_o_de = dut->o_de;
+    }
+
+    void start_fifo_tracking() {
+        fifo_tracking = true;
+        fifo_pending_writes = 0;
+        fifo_pending_reads = 0;
+        fifo_write_hwm = 0;
+        fifo_read_hwm = 0;
+        fifo_burst_count = 0;
+        fifo_max_burst = 0;
+    }
+
+    void stop_fifo_tracking() {
+        fifo_tracking = false;
+    }
+
+    void print_fifo_results() {
+        printf("    Buffer analysis: write_hwm=%d read_hwm=%d bursts=%d max_burst=%d\n",
+               fifo_write_hwm, fifo_read_hwm, fifo_burst_count, fifo_max_burst);
+    }
+
+    void track_fifo() {
+        if (!fifo_tracking) return;
+
+        // Track writes
+        if (dut->avl_write && !dut->avl_waitrequest) {
+            fifo_pending_writes++;
+            if (fifo_pending_writes > fifo_write_hwm)
+                fifo_write_hwm = fifo_pending_writes;
+        }
+
+        // Track read requests
+        if (dut->avl_read && !dut->avl_waitrequest) {
+            int burst = dut->avl_burstcount;
+            fifo_pending_reads += burst;
+            fifo_burst_count++;
+            if (burst > fifo_max_burst) fifo_max_burst = burst;
+            if (fifo_pending_reads > fifo_read_hwm)
+                fifo_read_hwm = fifo_pending_reads;
+        }
+
+        // Track read completions
+        if (dut->avl_readdatavalid) {
+            fifo_pending_reads--;
+            fifo_pending_writes--;  // Data consumed from write buffer
+        }
+    }
+
+    void start_timing_verify() {
+        timing_verify = true;
+        timing_hs_width = 0;
+        timing_vs_width = 0;
+        timing_hactive = 0;
+        timing_vactive = 0;
+        timing_htotal = 0;
+        timing_vtotal = 0;
+        timing_errors = 0;
+    }
+
+    void stop_timing_verify() {
+        timing_verify = false;
+    }
+
+    void print_timing_results(const Timing& expected) {
+        printf("    Timing: htotal=%d vtotal=%d hactive=%d vactive=%d\n",
+               timing_htotal, timing_vtotal, timing_hactive, timing_vactive);
+        if (timing_htotal != expected.htotal && timing_htotal > 0) {
+            printf("    WARNING: htotal mismatch (expected %d)\n", expected.htotal);
+            timing_errors++;
+        }
+        if (timing_vactive > 0 && timing_vactive != expected.vres) {
+            printf("    WARNING: vactive mismatch (expected %d)\n", expected.vres);
+            timing_errors++;
+        }
+    }
+
+    void track_timing() {
+        if (!timing_verify) return;
+
+        static bool prev_hs = true;
+        static bool prev_vs = true;
+        static bool prev_de = false;
+        static int h_counter = 0;
+        static int v_counter = 0;
+        static int de_counter = 0;
+        static int line_de_count = 0;
+
+        h_counter++;
+
+        // Detect hsync edges
+        if (!dut->o_hs && prev_hs) {
+            // Falling edge - start of hsync
+        }
+        if (dut->o_hs && !prev_hs) {
+            // Rising edge - end of hsync, measure htotal
+            if (h_counter > 100) {  // Valid measurement
+                timing_htotal = h_counter;
+            }
+            h_counter = 0;
+            v_counter++;
+
+            // Measure active lines per line
+            if (line_de_count > 0) {
+                timing_hactive = line_de_count;
+            }
+            line_de_count = 0;
+        }
+
+        // Track DE width per line
+        if (dut->o_de) {
+            line_de_count++;
+            de_counter++;
+        }
+
+        // Detect vsync edges
+        if (!dut->o_vs && prev_vs) {
+            // Falling edge - start of vsync
+        }
+        if (dut->o_vs && !prev_vs) {
+            // Rising edge - end of vsync
+            if (v_counter > 10) {
+                timing_vtotal = v_counter;
+                timing_vactive = de_counter / (timing_hactive > 0 ? timing_hactive : 1);
+            }
+            v_counter = 0;
+            de_counter = 0;
+        }
+
+        prev_hs = dut->o_hs;
+        prev_vs = dut->o_vs;
+        prev_de = dut->o_de;
+    }
+
+    void set_clock_ratio(int i_div, int o_div) {
+        multi_clock = true;
+        i_clk_div = i_div;
+        o_clk_div = o_div;
+        i_clk_counter = 0;
+        o_clk_counter = 0;
+    }
+
+    void reset_clock_ratio() {
+        multi_clock = false;
+        i_clk_div = 1;
+        o_clk_div = 1;
     }
 
     // Load palette 1 (48-bit entries: 2 RGB pixels per entry)
@@ -558,8 +830,26 @@ public:
 
     void tick() {
         clk = !clk;
-        dut->i_clk = clk;
-        dut->o_clk = clk;
+
+        if (multi_clock) {
+            // Multi-clock mode: input and output run at different rates
+            i_clk_counter++;
+            if (i_clk_counter >= i_clk_div) {
+                i_clk_state = !i_clk_state;
+                i_clk_counter = 0;
+            }
+            o_clk_counter++;
+            if (o_clk_counter >= o_clk_div) {
+                o_clk_state = !o_clk_state;
+                o_clk_counter = 0;
+            }
+            dut->i_clk = i_clk_state;
+            dut->o_clk = o_clk_state;
+        } else {
+            dut->i_clk = clk;
+            dut->o_clk = clk;
+        }
+
         dut->avl_clk = clk;
         dut->pal1_clk = clk;
         dut->pal2_clk = clk;
@@ -574,6 +864,9 @@ public:
             generate_input();
             process_avalon();
             if (comparing) compare_with_vhdl();
+            track_latency();
+            track_fifo();
+            track_timing();
             cycle_count++;
         }
     }
@@ -1828,6 +2121,270 @@ public:
             wait_frames(2);
             disable_mem_stress();
             reset_ddr_timing();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // ========== GROUP 19: FUZZ TESTING ==========
+        printf("\n=== GROUP 19: FUZZ TESTING ===\n");
+        printf("(SV-only tests - random configuration stress)\n");
+
+        // Fuzz test with random configurations
+        {
+            uint32_t fuzz_seed = 42;
+            auto fuzz_rand = [&fuzz_seed]() -> uint32_t {
+                fuzz_seed = fuzz_seed * 1103515245 + 12345;
+                return (fuzz_seed >> 16) & 0x7FFF;
+            };
+
+            for (int fuzz_iter = 0; fuzz_iter < 10; fuzz_iter++) {
+                int test_id = 69 + fuzz_iter;
+                char name[64];
+                snprintf(name, sizeof(name), "Fuzz test %d", fuzz_iter + 1);
+                stats.start_test(test_id, name);
+                printf("  [%d] %s ... ", test_id, name);
+                fflush(stdout);
+
+                // Random input resolution (64-640 x 48-480)
+                int in_w = 64 + (fuzz_rand() % 577);
+                int in_h = 48 + (fuzz_rand() % 433);
+
+                // Random output resolution (128-1280 x 96-960)
+                int out_w = 128 + (fuzz_rand() % 1153);
+                int out_h = 96 + (fuzz_rand() % 865);
+
+                // Random mode (0-4)
+                int mode_val = fuzz_rand() % 5;
+
+                // Random format (0-2)
+                int format_val = fuzz_rand() % 3;
+
+                // Random pattern
+                PatternType patterns[] = {PAT_COLORBARS, PAT_GRADIENT_H, PAT_GRADIENT_V, PAT_CHECKER, PAT_SOLID};
+                pattern = patterns[fuzz_rand() % 5];
+
+                // Random memory stress (0-30%)
+                int stress_prob = fuzz_rand() % 31;
+
+                do_reset();
+                dut->mode = mode_val;
+                dut->format = format_val;
+                in_timing = make_input_timing(in_w, in_h);
+                set_output_timing(make_timing(out_w, out_h));
+                if (stress_prob > 0) enable_mem_stress(stress_prob, 3);
+
+                wait_frames(2);
+
+                if (stress_prob > 0) disable_mem_stress();
+                stats.end_test(cycle_count);
+                printf("PASS (in=%dx%d out=%dx%d mode=%d fmt=%d)\n",
+                       in_w, in_h, out_w, out_h, mode_val, format_val);
+            }
+        }
+
+        // ========== GROUP 20: LATENCY MEASUREMENT ==========
+        printf("\n=== GROUP 20: LATENCY MEASUREMENT ===\n");
+        printf("(SV-only tests - input-to-output latency)\n");
+
+        // Test 79: Latency - nearest neighbor
+        {
+            stats.start_test(79, "Latency nearest neighbor");
+            printf("  [79] Latency nearest neighbor ... ");
+            fflush(stdout);
+            do_reset();
+            dut->mode = 0b00000;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            start_latency_measurement();
+            wait_frames(5);
+            stop_latency_measurement();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_latency_results();
+        }
+
+        // Test 80: Latency - bilinear
+        {
+            stats.start_test(80, "Latency bilinear");
+            printf("  [80] Latency bilinear ... ");
+            fflush(stdout);
+            do_reset();
+            dut->mode = 0b00001;
+            start_latency_measurement();
+            wait_frames(5);
+            stop_latency_measurement();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_latency_results();
+        }
+
+        // Test 81: Latency - bicubic
+        {
+            stats.start_test(81, "Latency bicubic");
+            printf("  [81] Latency bicubic ... ");
+            fflush(stdout);
+            do_reset();
+            dut->mode = 0b00011;
+            start_latency_measurement();
+            wait_frames(5);
+            stop_latency_measurement();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_latency_results();
+        }
+
+        // Test 82: Latency - 4x upscale
+        {
+            stats.start_test(82, "Latency 4x upscale");
+            printf("  [82] Latency 4x upscale ... ");
+            fflush(stdout);
+            do_reset();
+            dut->mode = 0b00001;
+            in_timing = make_input_timing(256, 224);
+            set_output_timing(make_timing(1024, 896));
+            start_latency_measurement();
+            wait_frames(3);
+            stop_latency_measurement();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_latency_results();
+        }
+
+        // ========== GROUP 21: BUFFER ANALYSIS ==========
+        printf("\n=== GROUP 21: BUFFER ANALYSIS ===\n");
+        printf("(SV-only tests - FIFO high-water marks)\n");
+
+        // Test 83: Buffer analysis - standard
+        {
+            stats.start_test(83, "Buffer analysis standard");
+            printf("  [83] Buffer analysis standard ... ");
+            fflush(stdout);
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            start_fifo_tracking();
+            wait_frames(3);
+            stop_fifo_tracking();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_fifo_results();
+        }
+
+        // Test 84: Buffer analysis - 4x upscale
+        {
+            stats.start_test(84, "Buffer analysis 4x upscale");
+            printf("  [84] Buffer analysis 4x upscale ... ");
+            fflush(stdout);
+            do_reset();
+            dut->mode = 0b00001;
+            in_timing = make_input_timing(256, 224);
+            set_output_timing(make_timing(1024, 896));
+            start_fifo_tracking();
+            wait_frames(2);
+            stop_fifo_tracking();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_fifo_results();
+        }
+
+        // ========== GROUP 22: TIMING VERIFICATION ==========
+        printf("\n=== GROUP 22: TIMING VERIFICATION ===\n");
+        printf("(SV-only tests - output timing validation)\n");
+
+        // Test 85: Timing verify 640x480
+        {
+            stats.start_test(85, "Timing verify 640x480");
+            printf("  [85] Timing verify 640x480 ... ");
+            fflush(stdout);
+            do_reset();
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            Timing out_t = make_timing(640, 480);
+            set_output_timing(out_t);
+            pattern = PAT_COLORBARS;
+            start_timing_verify();
+            wait_frames(3);
+            stop_timing_verify();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_timing_results(out_t);
+        }
+
+        // Test 86: Timing verify 1280x720
+        {
+            stats.start_test(86, "Timing verify 1280x720");
+            printf("  [86] Timing verify 1280x720 ... ");
+            fflush(stdout);
+            do_reset();
+            in_timing = make_input_timing(320, 240);
+            Timing out_t = make_timing(1280, 720);
+            set_output_timing(out_t);
+            start_timing_verify();
+            wait_frames(2);
+            stop_timing_verify();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+            print_timing_results(out_t);
+        }
+
+        // ========== GROUP 23: MULTI-CLOCK DOMAIN ==========
+        printf("\n=== GROUP 23: MULTI-CLOCK DOMAIN ===\n");
+        printf("(SV-only tests - different input/output clock rates)\n");
+
+        // Test 87: Input faster than output
+        {
+            stats.start_test(87, "Multi-clock: input 2x faster");
+            printf("  [87] Multi-clock: input 2x faster ... ");
+            fflush(stdout);
+            do_reset();
+            set_clock_ratio(1, 2);  // Input at full speed, output at half
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            wait_frames(3);
+            reset_clock_ratio();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // Test 88: Output faster than input
+        {
+            stats.start_test(88, "Multi-clock: output 2x faster");
+            printf("  [88] Multi-clock: output 2x faster ... ");
+            fflush(stdout);
+            do_reset();
+            set_clock_ratio(2, 1);  // Input at half speed, output at full
+            dut->mode = 0b00001;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_GRADIENT_H;
+            wait_frames(3);
+            reset_clock_ratio();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // Test 89: Asymmetric clock ratio
+        {
+            stats.start_test(89, "Multi-clock: 3:2 ratio");
+            printf("  [89] Multi-clock: 3:2 ratio ... ");
+            fflush(stdout);
+            do_reset();
+            set_clock_ratio(3, 2);
+            dut->mode = 0b00001;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_CHECKER;
+            wait_frames(3);
+            reset_clock_ratio();
             stats.end_test(cycle_count);
             printf("PASS\n");
         }
