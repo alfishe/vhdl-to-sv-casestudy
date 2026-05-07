@@ -332,6 +332,26 @@ vcd-regression: dirs $(BUILD_DIR)/Vascal_comprehensive
 	fi
 
 #------------------------------------------------------------------------------
+# Performance Regression
+#------------------------------------------------------------------------------
+
+PERF_GOLDEN := $(GOLDEN_DIR)/benchmarks.json
+
+perf-golden: dirs $(BUILD_DIR)/Vascal_comprehensive
+	@echo "Generating golden performance benchmarks..."
+	@mkdir -p $(GOLDEN_DIR)
+	$(BUILD_DIR)/Vascal_comprehensive --save-benchmarks $(PERF_GOLDEN)
+	@echo "Golden benchmarks saved: $(PERF_GOLDEN)"
+
+perf-regression: dirs $(BUILD_DIR)/Vascal_comprehensive
+	@echo "Running performance regression..."
+	@if [ ! -f $(PERF_GOLDEN) ]; then \
+		echo "ERROR: Golden benchmarks not found. Run 'make perf-golden' first."; \
+		exit 1; \
+	fi
+	$(BUILD_DIR)/Vascal_comprehensive --compare-benchmarks $(PERF_GOLDEN)
+
+#------------------------------------------------------------------------------
 # Formal Verification Setup
 #------------------------------------------------------------------------------
 

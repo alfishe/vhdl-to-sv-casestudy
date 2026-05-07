@@ -167,6 +167,92 @@ struct Stats {
                    (unsigned long long)(sorted[i]->cycles / 1000000));
         }
     }
+
+    void save_benchmarks(const char* filename, uint64_t total_cycles, double total_time_s) {
+        FILE* f = fopen(filename, "w");
+        if (!f) {
+            printf("Warning: Could not save benchmarks to %s\n", filename);
+            return;
+        }
+        fprintf(f, "{\n");
+        fprintf(f, "  \"total_time_s\": %.3f,\n", total_time_s);
+        fprintf(f, "  \"total_cycles\": %llu,\n", (unsigned long long)total_cycles);
+        fprintf(f, "  \"cycles_per_sec\": %.0f,\n", total_cycles / total_time_s);
+        fprintf(f, "  \"tests\": [\n");
+        for (size_t i = 0; i < test_results.size(); i++) {
+            const auto& t = test_results[i];
+            fprintf(f, "    {\"id\": %d, \"name\": \"%s\", \"elapsed_ms\": %.1f, \"cycles\": %llu}%s\n",
+                    t.id, t.name.c_str(), t.elapsed_ms, (unsigned long long)t.cycles,
+                    (i < test_results.size() - 1) ? "," : "");
+        }
+        fprintf(f, "  ]\n");
+        fprintf(f, "}\n");
+        fclose(f);
+        printf("\nBenchmarks saved to: %s\n", filename);
+    }
+
+    bool compare_benchmarks(const char* golden_file, double total_time_s) {
+        FILE* f = fopen(golden_file, "r");
+        if (!f) {
+            printf("Warning: Golden benchmarks not found: %s\n", golden_file);
+            return true;  // No golden = pass
+        }
+
+        char line[1024];
+        double golden_total_time = 0;
+        std::map<int, double> golden_times;
+
+        while (fgets(line, sizeof(line), f)) {
+            if (strstr(line, "\"total_time_s\"")) {
+                sscanf(line, " \"total_time_s\": %lf", &golden_total_time);
+            }
+            if (strstr(line, "\"id\":")) {
+                int id;
+                double elapsed;
+                char* id_ptr = strstr(line, "\"id\":");
+                char* elapsed_ptr = strstr(line, "\"elapsed_ms\":");
+                if (id_ptr && elapsed_ptr) {
+                    sscanf(id_ptr, "\"id\": %d", &id);
+                    sscanf(elapsed_ptr, "\"elapsed_ms\": %lf", &elapsed);
+                    golden_times[id] = elapsed;
+                }
+            }
+        }
+        fclose(f);
+
+        printf("\n=== Performance Regression ===\n");
+        double pct_change = ((total_time_s - golden_total_time) / golden_total_time) * 100.0;
+        printf("Total time: %.2fs (golden: %.2fs, %+.1f%%)\n",
+               total_time_s, golden_total_time, pct_change);
+
+        bool regression = false;
+        if (pct_change > 10.0) {
+            printf("WARNING: Overall slowdown >10%%\n");
+            regression = true;
+        }
+
+        int regressions = 0;
+        for (const auto& t : test_results) {
+            auto it = golden_times.find(t.id);
+            if (it != golden_times.end() && it->second > 0) {
+                double test_pct = ((t.elapsed_ms - it->second) / it->second) * 100.0;
+                if (test_pct > 20.0) {
+                    printf("  Test %d (%s): %.0fms -> %.0fms (%+.1f%%) SLOW\n",
+                           t.id, t.name.c_str(), it->second, t.elapsed_ms, test_pct);
+                    regressions++;
+                }
+            }
+        }
+
+        if (regressions > 0) {
+            printf("%d test(s) slowed >20%%\n", regressions);
+            regression = true;
+        } else {
+            printf("No individual test regressions (>20%% threshold)\n");
+        }
+
+        return !regression;
+    }
 };
 
 class ComprehensiveTest {
@@ -1622,11 +1708,17 @@ int main(int argc, char** argv) {
 
     bool do_trace = false;
     const char* vhdl_log = "build/vhdl_comprehensive_output.log";
+    const char* save_benchmarks = nullptr;
+    const char* compare_benchmarks = nullptr;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--trace") == 0) do_trace = true;
         if (strcmp(argv[i], "--vhdl-log") == 0 && i + 1 < argc)
             vhdl_log = argv[++i];
+        if (strcmp(argv[i], "--save-benchmarks") == 0 && i + 1 < argc)
+            save_benchmarks = argv[++i];
+        if (strcmp(argv[i], "--compare-benchmarks") == 0 && i + 1 < argc)
+            compare_benchmarks = argv[++i];
     }
 
     if (do_trace) test.enable_trace("build/sv_comprehensive.vcd");
@@ -1635,6 +1727,24 @@ int main(int argc, char** argv) {
     test.run_all_tests();
     test.stats.print(test.cycle_count, test.frame_count);
 
-    // Return failure if any pixel mismatches found
-    return (test.stats.pixel_mm > 0 || test.stats.tests_failed > 0) ? 1 : 0;
+    // Calculate total time
+    auto now = std::chrono::steady_clock::now();
+    double total_time_s = std::chrono::duration<double>(now - test.stats.suite_start_time).count();
+
+    // Save benchmarks if requested
+    if (save_benchmarks) {
+        test.stats.save_benchmarks(save_benchmarks, test.cycle_count, total_time_s);
+    }
+
+    // Compare benchmarks if requested
+    bool perf_ok = true;
+    if (compare_benchmarks) {
+        perf_ok = test.stats.compare_benchmarks(compare_benchmarks, total_time_s);
+    }
+
+    // Return failure if any pixel mismatches found or perf regression
+    int result = 0;
+    if (test.stats.pixel_mm > 0 || test.stats.tests_failed > 0) result = 1;
+    if (!perf_ok) result = 2;
+    return result;
 }
