@@ -352,6 +352,67 @@ perf-regression: dirs $(BUILD_DIR)/Vascal_comprehensive
 	$(BUILD_DIR)/Vascal_comprehensive --compare-benchmarks $(PERF_GOLDEN)
 
 #------------------------------------------------------------------------------
+# Parameterized Test Sweep
+#------------------------------------------------------------------------------
+
+# Test all parameter combinations
+test-sweep: dirs
+	@echo "=== ASCAL Parameterized Test Sweep ==="
+	@echo ""
+	@failed=0; passed=0; \
+	for dw in 64 128; do \
+		for frac in 4 6 8; do \
+			echo "Testing N_DW=$$dw FRAC=$$frac ..."; \
+			rm -rf $(BUILD_DIR)/sweep_$${dw}_$${frac}; \
+			$(VERILATOR) --cc --exe --build --trace -Wall -Wno-fatal \
+				--top-module ascal -CFLAGS "-std=c++17 -O2" \
+				-DN_DW=$$dw -DN_AW=32 -DFRAC=$$frac \
+				--Mdir $(BUILD_DIR)/sweep_$${dw}_$${frac} \
+				-o Vascal_sweep \
+				$(SV_SRC) \
+				$(VERILATOR_TB) 2>/dev/null && \
+			if cd $(BUILD_DIR)/sweep_$${dw}_$${frac} && ./Vascal_sweep 2>/dev/null; then \
+				echo "  PASS: N_DW=$$dw FRAC=$$frac"; \
+				passed=$$((passed + 1)); \
+				cd ../..; \
+			else \
+				echo "  FAIL: N_DW=$$dw FRAC=$$frac"; \
+				failed=$$((failed + 1)); \
+				cd ../..; \
+			fi; \
+		done; \
+	done; \
+	echo ""; \
+	echo "=== Sweep Results: $$passed passed, $$failed failed ==="; \
+	if [ $$failed -gt 0 ]; then exit 1; fi
+
+# Quick sweep with just core configurations
+test-sweep-quick: dirs
+	@echo "=== Quick Parameter Sweep (N_DW=64,128 FRAC=4) ==="
+	@failed=0; \
+	for dw in 64 128; do \
+		echo "Testing N_DW=$$dw ..."; \
+		rm -rf $(BUILD_DIR)/sweep_$${dw}; \
+		$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+			--top-module ascal -CFLAGS "-std=c++17 -O2" \
+			-DN_DW=$$dw -DN_AW=32 \
+			--Mdir $(BUILD_DIR)/sweep_$${dw} \
+			-o Vascal_sweep \
+			$(SV_SRC) \
+			$(VERILATOR_TB) 2>/dev/null && \
+		if cd $(BUILD_DIR)/sweep_$${dw} && ./Vascal_sweep 2>/dev/null; then \
+			echo "  PASS: N_DW=$$dw"; \
+			cd ../..; \
+		else \
+			echo "  FAIL: N_DW=$$dw"; \
+			failed=$$((failed + 1)); \
+			cd ../..; \
+		fi; \
+	done; \
+	if [ $$failed -gt 0 ]; then exit 1; fi; \
+	echo "Quick sweep passed"
+
+#------------------------------------------------------------------------------
 # Formal Verification Setup
 #------------------------------------------------------------------------------
 
