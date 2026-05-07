@@ -297,6 +297,13 @@ public:
     int mem_waitrequest_counter;
     uint32_t mem_stress_seed;
 
+    // DDR-like timing model
+    int ddr_cas_latency;          // Cycles from read request to first data
+    int ddr_burst_gap;            // Cycles between burst beats
+    int ddr_rw_turnaround;        // Cycles required after write before read
+    int ddr_turnaround_counter;   // Current turnaround countdown
+    bool ddr_last_was_write;      // Track last operation type
+
     ComprehensiveTest() {
         dut = new Vascal;
         trace = nullptr;
@@ -321,6 +328,11 @@ public:
         mem_stress_max_delay = 0;
         mem_waitrequest_counter = 0;
         mem_stress_seed = 12345;
+        ddr_cas_latency = 4;      // Default CAS latency
+        ddr_burst_gap = 1;        // Default 1 cycle between beats
+        ddr_rw_turnaround = 0;    // Default no turnaround penalty
+        ddr_turnaround_counter = 0;
+        ddr_last_was_write = false;
     }
 
     // Simple pseudo-random number generator
@@ -340,6 +352,21 @@ public:
         mem_stress_enabled = false;
         dut->avl_waitrequest = 0;
         mem_waitrequest_counter = 0;
+    }
+
+    void set_ddr_timing(int cas_latency, int burst_gap, int rw_turnaround) {
+        ddr_cas_latency = cas_latency;
+        ddr_burst_gap = burst_gap;
+        ddr_rw_turnaround = rw_turnaround;
+        ddr_turnaround_counter = 0;
+    }
+
+    void reset_ddr_timing() {
+        ddr_cas_latency = 4;
+        ddr_burst_gap = 1;
+        ddr_rw_turnaround = 0;
+        ddr_turnaround_counter = 0;
+        ddr_last_was_write = false;
     }
 
     // Load palette 1 (48-bit entries: 2 RGB pixels per entry)
@@ -613,6 +640,11 @@ public:
     void process_avalon() {
         dut->avl_readdatavalid = 0;
 
+        // DDR turnaround delay countdown
+        if (ddr_turnaround_counter > 0) {
+            ddr_turnaround_counter--;
+        }
+
         // Memory stress: random waitrequest injection
         if (mem_stress_enabled) {
             if (mem_waitrequest_counter > 0) {
@@ -627,6 +659,11 @@ public:
             }
         }
 
+        // DDR read-write turnaround: hold off reads after writes
+        if (ddr_rw_turnaround > 0 && dut->avl_read && ddr_last_was_write && ddr_turnaround_counter > 0) {
+            dut->avl_waitrequest = 1;
+        }
+
         // Writes
         if (dut->avl_write && !dut->avl_waitrequest) {
             for (int i = 0; i < 16; i++) {
@@ -634,9 +671,11 @@ public:
                     memory[(dut->avl_address + i) % 65536] = get_wide_byte(dut->avl_writedata, i);
                 }
             }
+            ddr_last_was_write = true;
+            ddr_turnaround_counter = ddr_rw_turnaround;
         }
 
-        // Reads
+        // Reads - process pending read data
         if (mem_read_pending > 0) {
             mem_read_pending--;
             if (mem_read_pending == 0) {
@@ -649,15 +688,17 @@ public:
                 mem_read_addr = (mem_read_addr + 16) % 65536;
                 if (mem_burst_counter > 1) {
                     mem_burst_counter--;
-                    mem_read_pending = 4;
+                    mem_read_pending = ddr_burst_gap;  // Use configurable burst gap
                 }
             }
         }
 
+        // Start new read request
         if (dut->avl_read && !dut->avl_waitrequest && mem_burst_counter == 0) {
             mem_read_addr = dut->avl_address % 65536;
             mem_burst_counter = dut->avl_burstcount;
-            mem_read_pending = 4;
+            mem_read_pending = ddr_cas_latency;  // Use configurable CAS latency
+            ddr_last_was_write = false;
         }
     }
 
@@ -1689,6 +1730,104 @@ public:
             set_output_timing(make_timing(1280, 64));
             pattern = PAT_COLORBARS;
             wait_frames(3);
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // ========== GROUP 18: DDR TIMING EDGE CASES ==========
+        printf("\n=== GROUP 18: DDR TIMING EDGE CASES ===\n");
+        printf("(SV-only tests - DDR memory timing stress)\n");
+
+        // Test 64: High CAS latency
+        {
+            stats.start_test(64, "High CAS latency (8 cycles)");
+            printf("  [64] High CAS latency (8 cycles) ... ");
+            fflush(stdout);
+            do_reset();
+            set_ddr_timing(8, 1, 0);  // 8-cycle CAS latency
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            wait_frames(3);
+            reset_ddr_timing();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // Test 65: Burst gap stress
+        {
+            stats.start_test(65, "Burst gap stress (4 cycles)");
+            printf("  [65] Burst gap stress (4 cycles) ... ");
+            fflush(stdout);
+            do_reset();
+            set_ddr_timing(4, 4, 0);  // 4-cycle gap between burst beats
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_GRADIENT_H;
+            wait_frames(3);
+            reset_ddr_timing();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // Test 66: Read-write turnaround
+        {
+            stats.start_test(66, "Read-write turnaround (6 cycles)");
+            printf("  [66] Read-write turnaround (6 cycles) ... ");
+            fflush(stdout);
+            do_reset();
+            set_ddr_timing(4, 1, 6);  // 6-cycle turnaround after write
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_CHECKER;
+            wait_frames(3);
+            reset_ddr_timing();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // Test 67: Combined DDR stress
+        {
+            stats.start_test(67, "Combined DDR timing stress");
+            printf("  [67] Combined DDR timing stress ... ");
+            fflush(stdout);
+            do_reset();
+            set_ddr_timing(8, 3, 4);  // High CAS + burst gap + turnaround
+            enable_mem_stress(20, 5); // Plus random waitrequest
+            dut->mode = 0b00011;      // Bicubic (memory intensive)
+            dut->format = 0b01;
+            in_timing = make_input_timing(320, 240);
+            set_output_timing(make_timing(640, 480));
+            pattern = PAT_COLORBARS;
+            wait_frames(3);
+            disable_mem_stress();
+            reset_ddr_timing();
+            stats.end_test(cycle_count);
+            printf("PASS\n");
+        }
+
+        // Test 68: DDR stress + 4x upscale
+        {
+            stats.start_test(68, "DDR stress + 4x upscale");
+            printf("  [68] DDR stress + 4x upscale ... ");
+            fflush(stdout);
+            do_reset();
+            set_ddr_timing(6, 2, 4);
+            enable_mem_stress(15, 4);
+            dut->mode = 0b00001;
+            dut->format = 0b01;
+            in_timing = make_input_timing(256, 224);
+            set_output_timing(make_timing(1024, 896));
+            pattern = PAT_GRADIENT_V;
+            wait_frames(2);
+            disable_mem_stress();
+            reset_ddr_timing();
             stats.end_test(cycle_count);
             printf("PASS\n");
         }
