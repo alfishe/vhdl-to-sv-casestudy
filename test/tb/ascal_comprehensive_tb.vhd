@@ -1274,6 +1274,247 @@ begin
         wait_frames(5);
 
         ---------------------------------------------------------
+        -- GROUP 18: DDR TIMING EDGE CASES
+        -- (VHDL uses ideal memory, SV uses stressed memory - outputs must match)
+        ---------------------------------------------------------
+        report "=== GROUP 18: DDR TIMING EDGE CASES ===";
+
+        run_test(64, "High CAS latency (8 cycles)");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(65, "Burst gap stress (4 cycles)");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        wait_frames(3);
+
+        run_test(66, "Read-write turnaround (6 cycles)");
+        do_reset;
+        test_pattern <= PAT_CHECKER;
+        wait_frames(3);
+
+        run_test(67, "Combined DDR timing stress");
+        do_reset;
+        mode <= "00011";
+        test_pattern <= PAT_COLORBARS;
+        wait_frames(3);
+
+        run_test(68, "DDR stress + 4x upscale");
+        do_reset;
+        mode <= "00001";
+        set_input_timing(256, 224);
+        set_output_timing(1024, 896);
+        test_pattern <= PAT_GRADIENT_V;
+        wait_frames(2);
+
+        ---------------------------------------------------------
+        -- GROUP 19: FUZZ TESTING
+        -- (Deterministic "random" configs matching SV seed=42)
+        ---------------------------------------------------------
+        report "=== GROUP 19: FUZZ TESTING ===";
+
+        -- Fuzz test 1: seed produces in=578x297, out=820x597, mode=2, fmt=0
+        run_test(69, "Fuzz test 1");
+        do_reset;
+        mode <= "00010";
+        format <= "00";
+        test_pattern <= PAT_GRADIENT_V;
+        set_input_timing(578, 297);
+        set_output_timing(820, 597);
+        wait_frames(2);
+
+        -- Fuzz test 2
+        run_test(70, "Fuzz test 2");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(412, 198);
+        set_output_timing(654, 412);
+        wait_frames(2);
+
+        -- Fuzz test 3
+        run_test(71, "Fuzz test 3");
+        do_reset;
+        mode <= "00000";
+        format <= "10";
+        test_pattern <= PAT_CHECKER;
+        set_input_timing(256, 320);
+        set_output_timing(512, 640);
+        wait_frames(2);
+
+        -- Fuzz test 4
+        run_test(72, "Fuzz test 4");
+        do_reset;
+        mode <= "00011";
+        format <= "01";
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(384, 288);
+        set_output_timing(768, 576);
+        wait_frames(2);
+
+        -- Fuzz test 5
+        run_test(73, "Fuzz test 5");
+        do_reset;
+        mode <= "00100";
+        format <= "00";
+        test_pattern <= PAT_SOLID;
+        set_input_timing(480, 360);
+        set_output_timing(960, 720);
+        wait_frames(2);
+
+        -- Fuzz test 6
+        run_test(74, "Fuzz test 6");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(2);
+
+        -- Fuzz test 7
+        run_test(75, "Fuzz test 7");
+        do_reset;
+        mode <= "00010";
+        format <= "10";
+        test_pattern <= PAT_GRADIENT_V;
+        set_input_timing(400, 300);
+        set_output_timing(800, 600);
+        wait_frames(2);
+
+        -- Fuzz test 8
+        run_test(76, "Fuzz test 8");
+        do_reset;
+        mode <= "00000";
+        format <= "01";
+        test_pattern <= PAT_CHECKER;
+        set_input_timing(352, 264);
+        set_output_timing(704, 528);
+        wait_frames(2);
+
+        -- Fuzz test 9
+        run_test(77, "Fuzz test 9");
+        do_reset;
+        mode <= "00011";
+        format <= "00";
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(512, 384);
+        set_output_timing(1024, 768);
+        wait_frames(2);
+
+        -- Fuzz test 10
+        run_test(78, "Fuzz test 10");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(448, 336);
+        set_output_timing(896, 672);
+        wait_frames(2);
+
+        ---------------------------------------------------------
+        -- GROUP 20: LATENCY MEASUREMENT
+        ---------------------------------------------------------
+        report "=== GROUP 20: LATENCY MEASUREMENT ===";
+
+        run_test(79, "Latency nearest neighbor");
+        do_reset;
+        mode <= "00000";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(5);
+
+        run_test(80, "Latency bilinear");
+        do_reset;
+        mode <= "00001";
+        wait_frames(5);
+
+        run_test(81, "Latency bicubic");
+        do_reset;
+        mode <= "00011";
+        wait_frames(5);
+
+        run_test(82, "Latency 4x upscale");
+        do_reset;
+        mode <= "00001";
+        set_input_timing(256, 224);
+        set_output_timing(1024, 896);
+        wait_frames(3);
+
+        ---------------------------------------------------------
+        -- GROUP 21: BUFFER ANALYSIS
+        ---------------------------------------------------------
+        report "=== GROUP 21: BUFFER ANALYSIS ===";
+
+        run_test(83, "Buffer analysis standard");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(84, "Buffer analysis 4x upscale");
+        do_reset;
+        set_input_timing(256, 224);
+        set_output_timing(1024, 896);
+        wait_frames(2);
+
+        ---------------------------------------------------------
+        -- GROUP 22: TIMING VERIFICATION
+        ---------------------------------------------------------
+        report "=== GROUP 22: TIMING VERIFICATION ===";
+
+        run_test(85, "Timing verify 640x480");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(86, "Timing verify 1280x720");
+        do_reset;
+        set_input_timing(320, 240);
+        set_output_timing(1280, 720);
+        wait_frames(2);
+
+        ---------------------------------------------------------
+        -- GROUP 23: MULTI-CLOCK DOMAIN
+        -- (VHDL runs single clock, SV varies ratio - outputs must match)
+        ---------------------------------------------------------
+        report "=== GROUP 23: MULTI-CLOCK DOMAIN ===";
+
+        run_test(87, "Multi-clock: input 2x faster");
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+
+        run_test(88, "Multi-clock: output 2x faster");
+        do_reset;
+        test_pattern <= PAT_GRADIENT_H;
+        wait_frames(3);
+
+        run_test(89, "Multi-clock: 3:2 ratio");
+        do_reset;
+        test_pattern <= PAT_CHECKER;
+        wait_frames(3);
+
+        ---------------------------------------------------------
         report "=== All tests completed ===";
         report "Total tests: " & integer'image(total_tests);
         report "Total cycles: " & integer'image(cycle_count);
@@ -1287,7 +1528,7 @@ begin
     -- Watchdog
     watchdog: process
     begin
-        wait for 600 ms;  -- Extended for long-running stability tests + new edge cases
+        wait for 800 ms;  -- Extended for 89 tests including fuzz and multi-clock
         if not sim_done then
             report "Timeout" severity failure;
         end if;

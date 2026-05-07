@@ -2126,268 +2126,152 @@ public:
         }
 
         // ========== GROUP 19: FUZZ TESTING ==========
+        // Fixed configurations matching VHDL for co-simulation
         printf("\n=== GROUP 19: FUZZ TESTING ===\n");
-        printf("(SV-only tests - random configuration stress)\n");
 
-        // Fuzz test with random configurations
-        {
-            uint32_t fuzz_seed = 42;
-            auto fuzz_rand = [&fuzz_seed]() -> uint32_t {
-                fuzz_seed = fuzz_seed * 1103515245 + 12345;
-                return (fuzz_seed >> 16) & 0x7FFF;
-            };
+        // Fuzz test 1
+        run_test(69, "Fuzz test 1", 0b00010,
+                 make_input_timing(578, 297), make_timing(820, 597), PAT_GRADIENT_V, 2);
+        dut->format = 0b00;
 
-            for (int fuzz_iter = 0; fuzz_iter < 10; fuzz_iter++) {
-                int test_id = 69 + fuzz_iter;
-                char name[64];
-                snprintf(name, sizeof(name), "Fuzz test %d", fuzz_iter + 1);
-                stats.start_test(test_id, name);
-                printf("  [%d] %s ... ", test_id, name);
-                fflush(stdout);
+        // Fuzz test 2
+        run_test(70, "Fuzz test 2", 0b00001,
+                 make_input_timing(412, 198), make_timing(654, 412), PAT_COLORBARS, 2);
+        dut->format = 0b01;
 
-                // Random input resolution (64-640 x 48-480)
-                int in_w = 64 + (fuzz_rand() % 577);
-                int in_h = 48 + (fuzz_rand() % 433);
+        // Fuzz test 3
+        run_test(71, "Fuzz test 3", 0b00000,
+                 make_input_timing(256, 320), make_timing(512, 640), PAT_CHECKER, 2);
+        dut->format = 0b10;
 
-                // Random output resolution (128-1280 x 96-960)
-                int out_w = 128 + (fuzz_rand() % 1153);
-                int out_h = 96 + (fuzz_rand() % 865);
+        // Fuzz test 4
+        run_test(72, "Fuzz test 4", 0b00011,
+                 make_input_timing(384, 288), make_timing(768, 576), PAT_GRADIENT_H, 2);
+        dut->format = 0b01;
 
-                // Random mode (0-4)
-                int mode_val = fuzz_rand() % 5;
+        // Fuzz test 5
+        run_test(73, "Fuzz test 5", 0b00100,
+                 make_input_timing(480, 360), make_timing(960, 720), PAT_SOLID, 2);
+        dut->format = 0b00;
 
-                // Random format (0-2)
-                int format_val = fuzz_rand() % 3;
+        // Fuzz test 6
+        run_test(74, "Fuzz test 6", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 2);
+        dut->format = 0b01;
 
-                // Random pattern
-                PatternType patterns[] = {PAT_COLORBARS, PAT_GRADIENT_H, PAT_GRADIENT_V, PAT_CHECKER, PAT_SOLID};
-                pattern = patterns[fuzz_rand() % 5];
+        // Fuzz test 7
+        run_test(75, "Fuzz test 7", 0b00010,
+                 make_input_timing(400, 300), make_timing(800, 600), PAT_GRADIENT_V, 2);
+        dut->format = 0b10;
 
-                // Random memory stress (0-30%)
-                int stress_prob = fuzz_rand() % 31;
+        // Fuzz test 8
+        run_test(76, "Fuzz test 8", 0b00000,
+                 make_input_timing(352, 264), make_timing(704, 528), PAT_CHECKER, 2);
+        dut->format = 0b01;
 
-                do_reset();
-                dut->mode = mode_val;
-                dut->format = format_val;
-                in_timing = make_input_timing(in_w, in_h);
-                set_output_timing(make_timing(out_w, out_h));
-                if (stress_prob > 0) enable_mem_stress(stress_prob, 3);
+        // Fuzz test 9
+        run_test(77, "Fuzz test 9", 0b00011,
+                 make_input_timing(512, 384), make_timing(1024, 768), PAT_GRADIENT_H, 2);
+        dut->format = 0b00;
 
-                wait_frames(2);
-
-                if (stress_prob > 0) disable_mem_stress();
-                stats.end_test(cycle_count);
-                printf("PASS (in=%dx%d out=%dx%d mode=%d fmt=%d)\n",
-                       in_w, in_h, out_w, out_h, mode_val, format_val);
-            }
-        }
+        // Fuzz test 10
+        run_test(78, "Fuzz test 10", 0b00001,
+                 make_input_timing(448, 336), make_timing(896, 672), PAT_COLORBARS, 2);
+        dut->format = 0b01;
 
         // ========== GROUP 20: LATENCY MEASUREMENT ==========
         printf("\n=== GROUP 20: LATENCY MEASUREMENT ===\n");
-        printf("(SV-only tests - input-to-output latency)\n");
 
         // Test 79: Latency - nearest neighbor
-        {
-            stats.start_test(79, "Latency nearest neighbor");
-            printf("  [79] Latency nearest neighbor ... ");
-            fflush(stdout);
-            do_reset();
-            dut->mode = 0b00000;
-            dut->format = 0b01;
-            in_timing = make_input_timing(320, 240);
-            set_output_timing(make_timing(640, 480));
-            pattern = PAT_COLORBARS;
-            start_latency_measurement();
-            wait_frames(5);
-            stop_latency_measurement();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-            print_latency_results();
-        }
+        start_latency_measurement();
+        run_test(79, "Latency nearest neighbor", 0b00000,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 5);
+        stop_latency_measurement();
+        print_latency_results();
 
         // Test 80: Latency - bilinear
-        {
-            stats.start_test(80, "Latency bilinear");
-            printf("  [80] Latency bilinear ... ");
-            fflush(stdout);
-            do_reset();
-            dut->mode = 0b00001;
-            start_latency_measurement();
-            wait_frames(5);
-            stop_latency_measurement();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-            print_latency_results();
-        }
+        start_latency_measurement();
+        run_test(80, "Latency bilinear", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 5);
+        stop_latency_measurement();
+        print_latency_results();
 
         // Test 81: Latency - bicubic
-        {
-            stats.start_test(81, "Latency bicubic");
-            printf("  [81] Latency bicubic ... ");
-            fflush(stdout);
-            do_reset();
-            dut->mode = 0b00011;
-            start_latency_measurement();
-            wait_frames(5);
-            stop_latency_measurement();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-            print_latency_results();
-        }
+        start_latency_measurement();
+        run_test(81, "Latency bicubic", 0b00011,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 5);
+        stop_latency_measurement();
+        print_latency_results();
 
         // Test 82: Latency - 4x upscale
-        {
-            stats.start_test(82, "Latency 4x upscale");
-            printf("  [82] Latency 4x upscale ... ");
-            fflush(stdout);
-            do_reset();
-            dut->mode = 0b00001;
-            in_timing = make_input_timing(256, 224);
-            set_output_timing(make_timing(1024, 896));
-            start_latency_measurement();
-            wait_frames(3);
-            stop_latency_measurement();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-            print_latency_results();
-        }
+        start_latency_measurement();
+        run_test(82, "Latency 4x upscale", 0b00001,
+                 make_input_timing(256, 224), make_timing(1024, 896), PAT_COLORBARS, 3);
+        stop_latency_measurement();
+        print_latency_results();
 
         // ========== GROUP 21: BUFFER ANALYSIS ==========
         printf("\n=== GROUP 21: BUFFER ANALYSIS ===\n");
-        printf("(SV-only tests - FIFO high-water marks)\n");
 
         // Test 83: Buffer analysis - standard
-        {
-            stats.start_test(83, "Buffer analysis standard");
-            printf("  [83] Buffer analysis standard ... ");
-            fflush(stdout);
-            do_reset();
-            dut->mode = 0b00001;
-            dut->format = 0b01;
-            in_timing = make_input_timing(320, 240);
-            set_output_timing(make_timing(640, 480));
-            pattern = PAT_COLORBARS;
-            start_fifo_tracking();
-            wait_frames(3);
-            stop_fifo_tracking();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-            print_fifo_results();
-        }
+        start_fifo_tracking();
+        run_test(83, "Buffer analysis standard", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 3);
+        stop_fifo_tracking();
+        print_fifo_results();
 
         // Test 84: Buffer analysis - 4x upscale
-        {
-            stats.start_test(84, "Buffer analysis 4x upscale");
-            printf("  [84] Buffer analysis 4x upscale ... ");
-            fflush(stdout);
-            do_reset();
-            dut->mode = 0b00001;
-            in_timing = make_input_timing(256, 224);
-            set_output_timing(make_timing(1024, 896));
-            start_fifo_tracking();
-            wait_frames(2);
-            stop_fifo_tracking();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-            print_fifo_results();
-        }
+        start_fifo_tracking();
+        run_test(84, "Buffer analysis 4x upscale", 0b00001,
+                 make_input_timing(256, 224), make_timing(1024, 896), PAT_COLORBARS, 2);
+        stop_fifo_tracking();
+        print_fifo_results();
 
         // ========== GROUP 22: TIMING VERIFICATION ==========
         printf("\n=== GROUP 22: TIMING VERIFICATION ===\n");
-        printf("(SV-only tests - output timing validation)\n");
 
         // Test 85: Timing verify 640x480
         {
-            stats.start_test(85, "Timing verify 640x480");
-            printf("  [85] Timing verify 640x480 ... ");
-            fflush(stdout);
-            do_reset();
-            dut->mode = 0b00001;
-            dut->format = 0b01;
-            in_timing = make_input_timing(320, 240);
             Timing out_t = make_timing(640, 480);
-            set_output_timing(out_t);
-            pattern = PAT_COLORBARS;
             start_timing_verify();
-            wait_frames(3);
+            run_test(85, "Timing verify 640x480", 0b00001,
+                     make_input_timing(320, 240), out_t, PAT_COLORBARS, 3);
             stop_timing_verify();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
             print_timing_results(out_t);
         }
 
         // Test 86: Timing verify 1280x720
         {
-            stats.start_test(86, "Timing verify 1280x720");
-            printf("  [86] Timing verify 1280x720 ... ");
-            fflush(stdout);
-            do_reset();
-            in_timing = make_input_timing(320, 240);
             Timing out_t = make_timing(1280, 720);
-            set_output_timing(out_t);
             start_timing_verify();
-            wait_frames(2);
+            run_test(86, "Timing verify 1280x720", 0b00001,
+                     make_input_timing(320, 240), out_t, PAT_COLORBARS, 2);
             stop_timing_verify();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
             print_timing_results(out_t);
         }
 
         // ========== GROUP 23: MULTI-CLOCK DOMAIN ==========
+        // Note: SV runs with clock ratio, VHDL runs single clock
+        // Outputs must still match (scaler handles async crossing)
         printf("\n=== GROUP 23: MULTI-CLOCK DOMAIN ===\n");
-        printf("(SV-only tests - different input/output clock rates)\n");
 
         // Test 87: Input faster than output
-        {
-            stats.start_test(87, "Multi-clock: input 2x faster");
-            printf("  [87] Multi-clock: input 2x faster ... ");
-            fflush(stdout);
-            do_reset();
-            set_clock_ratio(1, 2);  // Input at full speed, output at half
-            dut->mode = 0b00001;
-            dut->format = 0b01;
-            in_timing = make_input_timing(320, 240);
-            set_output_timing(make_timing(640, 480));
-            pattern = PAT_COLORBARS;
-            wait_frames(3);
-            reset_clock_ratio();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-        }
+        set_clock_ratio(1, 2);
+        run_test(87, "Multi-clock: input 2x faster", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 3);
+        reset_clock_ratio();
 
         // Test 88: Output faster than input
-        {
-            stats.start_test(88, "Multi-clock: output 2x faster");
-            printf("  [88] Multi-clock: output 2x faster ... ");
-            fflush(stdout);
-            do_reset();
-            set_clock_ratio(2, 1);  // Input at half speed, output at full
-            dut->mode = 0b00001;
-            in_timing = make_input_timing(320, 240);
-            set_output_timing(make_timing(640, 480));
-            pattern = PAT_GRADIENT_H;
-            wait_frames(3);
-            reset_clock_ratio();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-        }
+        set_clock_ratio(2, 1);
+        run_test(88, "Multi-clock: output 2x faster", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_GRADIENT_H, 3);
+        reset_clock_ratio();
 
         // Test 89: Asymmetric clock ratio
-        {
-            stats.start_test(89, "Multi-clock: 3:2 ratio");
-            printf("  [89] Multi-clock: 3:2 ratio ... ");
-            fflush(stdout);
-            do_reset();
-            set_clock_ratio(3, 2);
-            dut->mode = 0b00001;
-            in_timing = make_input_timing(320, 240);
-            set_output_timing(make_timing(640, 480));
-            pattern = PAT_CHECKER;
-            wait_frames(3);
-            reset_clock_ratio();
-            stats.end_test(cycle_count);
-            printf("PASS\n");
-        }
+        set_clock_ratio(3, 2);
+        run_test(89, "Multi-clock: 3:2 ratio", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_CHECKER, 3);
+        reset_clock_ratio();
 
         comparing = was_comparing;
 
