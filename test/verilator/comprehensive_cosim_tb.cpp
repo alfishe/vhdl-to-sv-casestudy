@@ -333,6 +333,19 @@ public:
     int timing_vtotal;               // Measured total vertical
     int timing_errors;
 
+    // Bandwidth profiling
+    bool bandwidth_tracking;
+    uint64_t bw_bytes_read;          // Total bytes read
+    uint64_t bw_bytes_written;       // Total bytes written
+    uint64_t bw_read_bursts;         // Number of read bursts
+    uint64_t bw_write_ops;           // Number of write operations
+    uint64_t bw_read_cycles;         // Cycles with read active
+    uint64_t bw_write_cycles;        // Cycles with write active
+    uint64_t bw_idle_cycles;         // Cycles with neither
+    uint64_t bw_waitrequest_cycles;  // Cycles stalled by waitrequest
+    int bw_test_start_cycle;         // Cycle count at test start
+    int bw_max_burst;                // Maximum burst size seen
+
     // Multi-clock domain
     bool multi_clock;
     int i_clk_div;                   // Input clock divider
@@ -395,6 +408,17 @@ public:
         timing_htotal = 0;
         timing_vtotal = 0;
         timing_errors = 0;
+        bandwidth_tracking = false;
+        bw_bytes_read = 0;
+        bw_bytes_written = 0;
+        bw_read_bursts = 0;
+        bw_write_ops = 0;
+        bw_read_cycles = 0;
+        bw_write_cycles = 0;
+        bw_idle_cycles = 0;
+        bw_waitrequest_cycles = 0;
+        bw_test_start_cycle = 0;
+        bw_max_burst = 0;
         multi_clock = false;
         i_clk_div = 1;
         o_clk_div = 1;
@@ -625,6 +649,72 @@ public:
         prev_hs = dut->o_hs;
         prev_vs = dut->o_vs;
         prev_de = dut->o_de;
+    }
+
+    void start_bandwidth_tracking() {
+        bandwidth_tracking = true;
+        bw_bytes_read = 0;
+        bw_bytes_written = 0;
+        bw_read_bursts = 0;
+        bw_write_ops = 0;
+        bw_read_cycles = 0;
+        bw_write_cycles = 0;
+        bw_idle_cycles = 0;
+        bw_waitrequest_cycles = 0;
+        bw_test_start_cycle = cycle_count;
+        bw_max_burst = 0;
+    }
+
+    void stop_bandwidth_tracking() {
+        bandwidth_tracking = false;
+    }
+
+    void track_bandwidth() {
+        if (!bandwidth_tracking) return;
+
+        bool read_active = dut->avl_read != 0;
+        bool write_active = dut->avl_write != 0;
+        bool waitrequest = dut->avl_waitrequest != 0;
+
+        if (waitrequest && (read_active || write_active)) {
+            bw_waitrequest_cycles++;
+        }
+
+        // Track write operations
+        if (write_active && !waitrequest) {
+            bw_write_cycles++;
+            bw_write_ops++;
+            bw_bytes_written += 16;  // N_DW/8 = 128/8 = 16 bytes
+        }
+
+        // Track read requests
+        if (read_active && !waitrequest) {
+            bw_read_cycles++;
+            int burst = dut->avl_burstcount;
+            bw_read_bursts++;
+            bw_bytes_read += burst * 16;  // Burst * 16 bytes per beat
+            if (burst > bw_max_burst) bw_max_burst = burst;
+        }
+
+        // Track idle
+        if (!read_active && !write_active) {
+            bw_idle_cycles++;
+        }
+    }
+
+    void print_bandwidth_results() {
+        int test_cycles = cycle_count - bw_test_start_cycle;
+        if (test_cycles <= 0) test_cycles = 1;
+
+        double read_bw_mbs = (bw_bytes_read * 100.0) / test_cycles;  // MB/s at 100MHz
+        double write_bw_mbs = (bw_bytes_written * 100.0) / test_cycles;
+        double utilization = ((bw_read_cycles + bw_write_cycles) * 100.0) / test_cycles;
+        double stall_pct = (bw_waitrequest_cycles * 100.0) / test_cycles;
+
+        printf("    Bandwidth: read=%.1f MB/s write=%.1f MB/s util=%.1f%% stall=%.1f%%\n",
+               read_bw_mbs, write_bw_mbs, utilization, stall_pct);
+        printf("    Transfers: %llu read bursts, %llu writes, max_burst=%d\n",
+               (unsigned long long)bw_read_bursts, (unsigned long long)bw_write_ops, bw_max_burst);
     }
 
     void set_clock_ratio(int i_div, int o_div) {
@@ -867,6 +957,7 @@ public:
             track_latency();
             track_fifo();
             track_timing();
+            track_bandwidth();
             cycle_count++;
         }
     }
@@ -1037,10 +1128,14 @@ public:
                 stats.record_pixel_mismatch();
                 mm = true;
                 if (stats.pixel_mm <= 10) {
-                    printf("  [SV cycle %d, VHDL cycle %d, phase %d, line %d] PIXEL: SV(%02x,%02x,%02x) VHDL(%02x,%02x,%02x)\n",
+                    printf("  [SV cycle %d, VHDL cycle %d, phase %d, line %d] PIXEL: SV(%02x,%02x,%02x) VHDL(%02x,%02x,%02x) mode=%d\n",
                            cycle_count, vhdl_cycle, test_phase, output_line_count,
                            dut->o_r, dut->o_g, dut->o_b,
-                           vhdl_r, vhdl_g, vhdl_b);
+                           vhdl_r, vhdl_g, vhdl_b, dut->mode);
+                }
+                if (stats.pixel_mm == 1) {
+                    printf("    First mismatch debug: SV_de=%d VHDL_de=%d frame=%d\n",
+                           dut->o_de, vhdl_de, frame_count);
                 }
             }
         }
@@ -2272,6 +2367,46 @@ public:
         run_test(89, "Multi-clock: 3:2 ratio", 0b00001,
                  make_input_timing(320, 240), make_timing(640, 480), PAT_CHECKER, 3);
         reset_clock_ratio();
+
+        // ========== GROUP 24: BANDWIDTH PROFILING ==========
+        printf("\n=== GROUP 24: BANDWIDTH PROFILING ===\n");
+
+        // Test 90: Bandwidth - standard 2x upscale
+        start_bandwidth_tracking();
+        run_test(90, "Bandwidth: 2x upscale", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 3);
+        stop_bandwidth_tracking();
+        print_bandwidth_results();
+
+        // Test 91: Bandwidth - 4x upscale (high bandwidth)
+        start_bandwidth_tracking();
+        run_test(91, "Bandwidth: 4x upscale", 0b00001,
+                 make_input_timing(256, 224), make_timing(1024, 896), PAT_GRADIENT_H, 2);
+        stop_bandwidth_tracking();
+        print_bandwidth_results();
+
+        // Test 92: Bandwidth - bicubic (more reads)
+        start_bandwidth_tracking();
+        run_test(92, "Bandwidth: bicubic filter", 0b00011,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_CHECKER, 3);
+        stop_bandwidth_tracking();
+        print_bandwidth_results();
+
+        // Test 93: Bandwidth - 32bpp (larger pixels)
+        dut->format = 0b10;
+        start_bandwidth_tracking();
+        run_test(93, "Bandwidth: 32bpp", 0b00001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 3);
+        stop_bandwidth_tracking();
+        print_bandwidth_results();
+        dut->format = 0b01;
+
+        // Test 94: Bandwidth - triple buffer
+        start_bandwidth_tracking();
+        run_test(94, "Bandwidth: triple buffer", 0b01001,
+                 make_input_timing(320, 240), make_timing(640, 480), PAT_GRADIENT_V, 3);
+        stop_bandwidth_tracking();
+        print_bandwidth_results();
 
         comparing = was_comparing;
 

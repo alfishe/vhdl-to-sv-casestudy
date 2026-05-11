@@ -154,6 +154,15 @@ architecture sim of ascal_comprehensive_tb is
     type mem_array is array (0 to 65535) of std_logic_vector(7 downto 0);
     signal memory : mem_array := (others => (others => '0'));
 
+    -- Bandwidth profiling signals
+    signal bw_bytes_read     : natural := 0;
+    signal bw_bytes_written  : natural := 0;
+    signal bw_read_bursts    : natural := 0;
+    signal bw_write_ops      : natural := 0;
+    signal bw_max_burst      : natural := 0;
+    signal bw_tracking       : boolean := false;
+    signal bw_test_start     : natural := 0;
+
 begin
 
     -- DUT instantiation
@@ -366,6 +375,66 @@ begin
                 burst_count := to_integer(unsigned(avl_burstcount));
                 read_pending := 4;
             end if;
+        end if;
+    end process;
+
+    -- Bandwidth tracking process
+    bw_tracker: process(clk, reset_na)
+        variable burst_size : natural;
+        variable v_bytes_read : natural := 0;
+        variable v_bytes_written : natural := 0;
+        variable v_read_bursts : natural := 0;
+        variable v_write_ops : natural := 0;
+        variable v_max_burst : natural := 0;
+        variable prev_tracking : boolean := false;
+    begin
+        if reset_na = '0' then
+            v_bytes_read := 0;
+            v_bytes_written := 0;
+            v_read_bursts := 0;
+            v_write_ops := 0;
+            v_max_burst := 0;
+            bw_bytes_read <= 0;
+            bw_bytes_written <= 0;
+            bw_read_bursts <= 0;
+            bw_write_ops <= 0;
+            bw_max_burst <= 0;
+        elsif rising_edge(clk) then
+            -- Reset counters when tracking starts
+            if bw_tracking and not prev_tracking then
+                v_bytes_read := 0;
+                v_bytes_written := 0;
+                v_read_bursts := 0;
+                v_write_ops := 0;
+                v_max_burst := 0;
+            end if;
+
+            if bw_tracking then
+                -- Track write operations
+                if avl_write = '1' and avl_waitrequest = '0' then
+                    v_write_ops := v_write_ops + 1;
+                    v_bytes_written := v_bytes_written + 16;  -- N_DW/8 = 16 bytes
+                end if;
+
+                -- Track read requests
+                if avl_read = '1' and avl_waitrequest = '0' then
+                    burst_size := to_integer(unsigned(avl_burstcount));
+                    v_read_bursts := v_read_bursts + 1;
+                    v_bytes_read := v_bytes_read + (burst_size * 16);
+                    if burst_size > v_max_burst then
+                        v_max_burst := burst_size;
+                    end if;
+                end if;
+            end if;
+
+            -- Update output signals
+            bw_bytes_read <= v_bytes_read;
+            bw_bytes_written <= v_bytes_written;
+            bw_read_bursts <= v_read_bursts;
+            bw_write_ops <= v_write_ops;
+            bw_max_burst <= v_max_burst;
+
+            prev_tracking := bw_tracking;
         end if;
     end process;
 
@@ -638,6 +707,28 @@ begin
             test_phase <= id;
             total_tests <= total_tests + 1;
             report "Test " & integer'image(id) & ": " & name;
+        end procedure;
+
+        procedure start_bandwidth_tracking is
+        begin
+            bw_test_start <= cycle_count;
+            bw_tracking <= true;
+            wait for CLK_PERIOD * 2;  -- Allow reset to propagate
+        end procedure;
+
+        procedure stop_bandwidth_tracking is
+            variable test_cycles : natural;
+            variable read_bw, write_bw : natural;
+        begin
+            bw_tracking <= false;
+            wait for CLK_PERIOD * 2;  -- Allow final updates
+            test_cycles := cycle_count - bw_test_start;
+            if test_cycles > 0 then
+                read_bw := (bw_bytes_read * 100) / test_cycles;
+                write_bw := (bw_bytes_written * 100) / test_cycles;
+                report "  Bandwidth: read=" & integer'image(read_bw) & " MB/s write=" & integer'image(write_bw) & " MB/s";
+                report "  Transfers: " & integer'image(bw_read_bursts) & " read bursts, " & integer'image(bw_write_ops) & " writes, max_burst=" & integer'image(bw_max_burst);
+            end if;
         end procedure;
 
     begin
@@ -1515,6 +1606,66 @@ begin
         wait_frames(3);
 
         ---------------------------------------------------------
+        -- GROUP 24: BANDWIDTH PROFILING
+        ---------------------------------------------------------
+        report "=== GROUP 24: BANDWIDTH PROFILING ===";
+
+        run_test(90, "Bandwidth: 2x upscale");
+        start_bandwidth_tracking;
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+        stop_bandwidth_tracking;
+
+        run_test(91, "Bandwidth: 4x upscale");
+        start_bandwidth_tracking;
+        do_reset;
+        mode <= "00001";
+        format <= "01";
+        test_pattern <= PAT_GRADIENT_H;
+        set_input_timing(256, 224);
+        set_output_timing(1024, 896);
+        wait_frames(2);
+        stop_bandwidth_tracking;
+
+        run_test(92, "Bandwidth: bicubic filter");
+        start_bandwidth_tracking;
+        do_reset;
+        mode <= "00011";
+        format <= "01";
+        test_pattern <= PAT_CHECKER;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+        stop_bandwidth_tracking;
+
+        run_test(93, "Bandwidth: 32bpp");
+        start_bandwidth_tracking;
+        do_reset;
+        mode <= "00001";
+        format <= "10";
+        test_pattern <= PAT_COLORBARS;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+        stop_bandwidth_tracking;
+
+        run_test(94, "Bandwidth: triple buffer");
+        start_bandwidth_tracking;
+        do_reset;
+        mode <= "01001";
+        format <= "01";
+        test_pattern <= PAT_GRADIENT_V;
+        set_input_timing(320, 240);
+        set_output_timing(640, 480);
+        wait_frames(3);
+        stop_bandwidth_tracking;
+
+        ---------------------------------------------------------
         report "=== All tests completed ===";
         report "Total tests: " & integer'image(total_tests);
         report "Total cycles: " & integer'image(cycle_count);
@@ -1528,7 +1679,7 @@ begin
     -- Watchdog
     watchdog: process
     begin
-        wait for 800 ms;  -- Extended for 89 tests including fuzz and multi-clock
+        wait for 900 ms;  -- Extended for 94 tests including bandwidth profiling
         if not sim_done then
             report "Timeout" severity failure;
         end if;

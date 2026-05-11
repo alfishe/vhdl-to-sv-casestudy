@@ -1329,6 +1329,12 @@ module ascal #(
             avl_read_sr     <= 1'b0;
             avl_readdataack <= 1'b0;
             avl_readack     <= 1'b0;
+            avl_write_sync  <= 1'b0;
+            avl_write_sync2 <= 1'b0;
+            avl_read_sync   <= 1'b0;
+            avl_read_sync2  <= 1'b0;
+            avl_o_vs_sync   <= 1'b0;
+            avl_o_vs        <= 1'b0;
         end else begin
             logic [31:0] adr_v;
 
@@ -1504,6 +1510,16 @@ module ascal #(
             o_readlev  <= 2'd0;
             o_copylev  <= 2'd0;
             o_hsp      <= 1'b0;
+            o_readack_sync      <= 1'b0;
+            o_readack_sync2     <= 1'b0;
+            o_readdataack_sync  <= 1'b0;
+            o_readdataack_sync2 <= 1'b0;
+            o_fload             <= 2'd0;
+            o_hsv               <= '0;
+            o_vsv               <= '0;
+            o_dev               <= '0;
+            o_pev               <= '1;  // Initialize to 1 to avoid border override
+            o_end               <= '0;
         end else begin
             logic lev_inc_v, lev_dec_v;
             logic prim_v, last_v, bib_v;

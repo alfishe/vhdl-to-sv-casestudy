@@ -28,6 +28,7 @@ This document maps test cases to features tested.
 | 20 | 83-84 | Buffer/FIFO analysis |
 | 21 | 85-86 | Timing verification |
 | 22 | 87-89 | Multi-clock domain |
+| 23 | 90-94 | Bandwidth profiling |
 
 ## Feature Coverage Matrix
 
@@ -180,6 +181,16 @@ This document maps test cases to features tested.
 | Input 2x faster | 87 |
 | Output 2x faster | 88 |
 | Asymmetric 3:2 | 89 |
+
+### Bandwidth Profiling
+
+| Feature | Tests |
+|---------|-------|
+| 2x upscale bandwidth | 90 |
+| 4x upscale bandwidth | 91 |
+| Bicubic filter bandwidth | 92 |
+| 32bpp bandwidth | 93 |
+| Triple buffer bandwidth | 94 |
 
 ## Signals Verified
 

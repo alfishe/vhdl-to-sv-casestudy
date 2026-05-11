@@ -1692,6 +1692,12 @@ END IF;
 			avl_read_sr<='0';
 			avl_readdataack<='0';
 			avl_readack<='0';
+			avl_write_sync<='0';
+			avl_write_sync2<='0';
+			avl_read_sync<='0';
+			avl_read_sync2<='0';
+			avl_o_vs_sync<='0';
+			avl_o_vs<='0';
 
 		ELSIF rising_edge(avl_clk) THEN
 			----------------------------------
@@ -1889,6 +1895,16 @@ avl_read_sr <=(avl_read_sr  OR avl_read_pulse)  AND NOT avl_read_clr;
 			o_readlev<=0;
 			o_copylev<=0;
 			o_hsp<='0';
+			o_readack_sync<='0';
+			o_readack_sync2<='0';
+			o_readdataack_sync<='0';
+			o_readdataack_sync2<='0';
+			o_fload<=0;
+			o_hsv<=(OTHERS =>'0');
+			o_vsv<=(OTHERS =>'0');
+			o_dev<=(OTHERS =>'0');
+			o_pev<=(OTHERS =>'1');
+			o_end<=(OTHERS =>'0');
 
 		ELSIF rising_edge(o_clk) THEN
 			------------------------------------------------------
