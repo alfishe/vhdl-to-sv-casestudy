@@ -481,3 +481,146 @@ check-tools:
 	@which $(VSIM) > /dev/null 2>&1 && echo "  ModelSim/Questa: OK" || echo "  ModelSim/Questa: NOT FOUND"
 	@which $(VCS) > /dev/null 2>&1 && echo "  VCS: OK" || echo "  VCS: NOT FOUND"
 	@which xrun > /dev/null 2>&1 && echo "  Xcelium: OK" || echo "  Xcelium: NOT FOUND"
+	@which ffmpeg > /dev/null 2>&1 && echo "  FFmpeg: OK" || echo "  FFmpeg: NOT FOUND"
+
+#------------------------------------------------------------------------------
+# Extended Video Testing
+#------------------------------------------------------------------------------
+
+VIDEO_TEST := $(VERILATOR_DIR)/video_test.cpp
+VIDEO_IO_H := $(VERILATOR_DIR)/video_io.h
+
+# Build video test binary
+$(BUILD_DIR)/video_test: $(SV_SRC) $(VIDEO_TEST) $(VIDEO_IO_H)
+	@echo "Building video test suite..."
+	$(VERILATOR) $(VERILATOR_FLAGS) \
+		--Mdir $(BUILD_DIR)/verilator_video \
+		-o ../video_test \
+		$(SV_SRC) \
+		$(VIDEO_TEST)
+
+# Run extended test suite (stability, coverage, filter sweep)
+video-test: dirs $(BUILD_DIR)/video_test
+	@echo ""
+	@echo "=== Extended Video Test Suite ==="
+	cd $(BUILD_DIR) && ./video_test
+
+# 1000+ frame stability test
+stability-1000: dirs $(BUILD_DIR)/video_test
+	@echo "Running 1000-frame stability test..."
+	cd $(BUILD_DIR) && ./video_test --frames 1000
+
+# 10000 frame endurance test
+stability-long: dirs $(BUILD_DIR)/video_test
+	@echo "Running 10000-frame endurance test..."
+	cd $(BUILD_DIR) && ./video_test --frames 10000
+
+# Polyphase filter sweep (all presets + random)
+filter-sweep: dirs $(BUILD_DIR)/video_test
+	@echo "Running polyphase filter sweep..."
+	cd $(BUILD_DIR) && ./video_test --mode 4
+
+# Mode cycling stability test
+mode-cycling: dirs $(BUILD_DIR)/video_test
+	@echo "Running mode cycling test..."
+	cd $(BUILD_DIR) && ./video_test --mode-cycling --frames 500
+
+# Resolution change corner case test
+resolution-stress: dirs $(BUILD_DIR)/video_test
+	@echo "Running resolution change stress test..."
+	cd $(BUILD_DIR) && ./video_test --resolution-change
+
+# Process video file with all filter presets
+# Usage: make video-process INPUT=video.mp4 OUTPUT_DIR=output/
+VIDEO_FILTERS := flat lanczos2 lanczos3 gaussian sharp bilinear box cubic
+
+video-process: dirs $(BUILD_DIR)/video_test
+	@if [ -z "$(INPUT)" ]; then echo "Usage: make video-process INPUT=video.mp4 [OUTPUT_DIR=output/]"; exit 1; fi
+	@mkdir -p $(or $(OUTPUT_DIR),output)
+	@echo "Processing $(INPUT) with all filter presets..."
+	@for filter in $(VIDEO_FILTERS); do \
+		echo "  Filter: $$filter"; \
+		cd $(BUILD_DIR) && ./video_test \
+			--input ../$(INPUT) \
+			--output ../$(or $(OUTPUT_DIR),output)/$$filter.mp4 \
+			--mode 4 --filter $$filter --frames 0; \
+	done
+	@echo "Output files in $(or $(OUTPUT_DIR),output)/"
+
+# Quick video scale test (single filter)
+# Usage: make video-scale INPUT=video.mp4 OUTPUT=scaled.mp4 [FILTER=lanczos2]
+video-scale: dirs $(BUILD_DIR)/video_test
+	@if [ -z "$(INPUT)" ] || [ -z "$(OUTPUT)" ]; then \
+		echo "Usage: make video-scale INPUT=video.mp4 OUTPUT=scaled.mp4 [FILTER=lanczos2]"; \
+		exit 1; \
+	fi
+	cd $(BUILD_DIR) && ./video_test \
+		--input ../$(INPUT) \
+		--output ../$(OUTPUT) \
+		--mode 4 --filter $(or $(FILTER),lanczos2) --frames 0
+
+# Memory stress test with video output
+video-stress: dirs $(BUILD_DIR)/video_test
+	@echo "Running video test with memory stress..."
+	cd $(BUILD_DIR) && ./video_test \
+		--output stress_test.mp4 \
+		--frames 100 \
+		--mem-stress --stress-prob 30 \
+		--mode 1
+	@echo "Output: $(BUILD_DIR)/stress_test.mp4"
+
+#------------------------------------------------------------------------------
+# Coverage Enhancement
+#------------------------------------------------------------------------------
+
+# Run tests specifically to increase coverage
+coverage-enhance: dirs $(BUILD_DIR)/video_test
+	@echo "Running coverage enhancement tests..."
+	cd $(BUILD_DIR) && ./video_test --frames 100
+	@echo ""
+	@echo "Now run 'make coverage' for updated coverage report"
+
+# Combined coverage run (comprehensive + video tests)
+coverage-full: dirs
+	@echo "Building with full coverage instrumentation..."
+	$(VERILATOR) --cc --exe --build --coverage --trace \
+		-Wall -Wno-fatal --top-module ascal \
+		-CFLAGS "-std=c++17 -O2" \
+		-DN_DW=128 -DN_AW=32 \
+		--Mdir $(BUILD_DIR)/verilator_coverage_full \
+		-o ../Vascal_coverage_full \
+		$(SV_SRC) \
+		$(VIDEO_TEST)
+	@echo "Running extended coverage tests..."
+	cd $(BUILD_DIR) && ./Vascal_coverage_full --frames 500
+	@echo "Generating coverage report..."
+	cd $(BUILD_DIR) && verilator_coverage --annotate coverage_annotate_full coverage.dat || true
+	@cd $(BUILD_DIR) && verilator_coverage --rank coverage.dat 2>/dev/null | head -30
+	@echo ""
+	@echo "Detailed annotated source in: $(BUILD_DIR)/coverage_annotate_full/"
+
+#------------------------------------------------------------------------------
+# Help for new features
+#------------------------------------------------------------------------------
+
+help-video:
+	@echo "ASCAL Video Testing"
+	@echo ""
+	@echo "Extended Tests:"
+	@echo "  video-test        - Run full extended test suite"
+	@echo "  stability-1000    - 1000-frame stability test"
+	@echo "  stability-long    - 10000-frame endurance test"
+	@echo "  filter-sweep      - Test all polyphase filter presets"
+	@echo "  mode-cycling      - Test mode changes during operation"
+	@echo "  resolution-stress - Test resolution changes mid-stream"
+	@echo ""
+	@echo "Video File Processing:"
+	@echo "  video-scale INPUT=in.mp4 OUTPUT=out.mp4 [FILTER=lanczos2]"
+	@echo "  video-process INPUT=in.mp4 [OUTPUT_DIR=output/]"
+	@echo "  video-stress      - Memory stress test with video output"
+	@echo ""
+	@echo "Coverage:"
+	@echo "  coverage-enhance  - Run tests to improve coverage"
+	@echo "  coverage-full     - Combined coverage with video tests"
+	@echo ""
+	@echo "Filters: flat, lanczos2, lanczos3, gaussian, sharp, bilinear, box, cubic"
