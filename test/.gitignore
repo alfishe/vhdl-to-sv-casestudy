@@ -5,12 +5,17 @@ build/
 *.d
 *.gch
 
-# Simulation outputs
+# Waveforms (large, synthesizable via golden/synthesize.sh)
 *.vcd
 *.fst
+
+# Logs and outputs
 *.log
 *.ppm
 
 # Executables
 Vascal*
 ascal_*_tb
+
+# Temporary files
+*.tmp

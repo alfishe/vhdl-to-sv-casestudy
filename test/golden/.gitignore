@@ -1,0 +1,5 @@
+# Golden data - VCD files are synthesizable, only cache compressed versions
+*.vcd
+
+# Keep compressed caches (optional, for CI/distribution)
+!*.vcd.xz
