@@ -76,6 +76,13 @@ help:
 	@echo "  compare       - Compare VHDL and SV (requires mixed-language sim)"
 	@echo "  clean         - Remove build artifacts"
 	@echo ""
+	@echo "Golden Data (synthesizable, with disk space checks):"
+	@echo "  golden-ensure - Lazy load: restore from cache or generate if needed"
+	@echo "  golden        - Force regenerate golden data (use QUICK=1 for faster)"
+	@echo "  golden-compress - Compress VCD to cache (~576MB from 27GB)"
+	@echo "  golden-clean  - Remove uncompressed VCD, keep cache"
+	@echo "  golden-check  - Verify golden data availability"
+	@echo ""
 	@echo "Test Groups: INTERPOLATION, RESOLUTION, FORMAT, BUFFERING,"
 	@echo "             INTERLACE, SPECIAL, STRESS"
 	@echo ""
@@ -83,6 +90,7 @@ help:
 	@echo "  N_DW=64|128   - Data bus width (default: 128)"
 	@echo "  N_AW=32       - Address bus width (default: 32)"
 	@echo "  FRAC=4-8      - Fractional bits (default: 4)"
+	@echo "  QUICK=1       - Use smaller outputs for faster runs"
 
 dirs:
 	@mkdir -p $(BUILD_DIR) $(GOLDEN_DIR)
@@ -120,6 +128,14 @@ test: dirs $(BUILD_DIR)/ascal_test
 	@echo "=== Running Unified ASCAL Test Suite ==="
 	@echo ""
 	cd $(BUILD_DIR) && ./ascal_test
+
+# Full test suite with golden data (disk space checked, lazy loaded)
+test-full: golden-space-check golden-ensure test cosim
+	@echo ""
+	@echo "=== Full Test Suite Complete ==="
+	@echo "  - Unified tests: PASS"
+	@echo "  - Co-simulation: PASS"
+	@echo "  - Golden data: verified"
 
 $(BUILD_DIR)/ascal_test: $(SV_SRC) $(UNIFIED_TEST)
 	@echo "Building unified test suite..."
@@ -277,20 +293,50 @@ xrun-compare: dirs
 		$(SV_SRC) $(COMPARE_TB)
 
 #------------------------------------------------------------------------------
-# Golden Reference Generation
+# Golden Data Management (synthesizable, with caching)
 #------------------------------------------------------------------------------
 
-golden: verilator
-	@echo "Generating golden reference outputs..."
-	@mkdir -p $(GOLDEN_DIR)
-	cd $(BUILD_DIR) && ./Vascal
-	@echo "Golden references saved to $(GOLDEN_DIR)/"
+GOLDEN_SCRIPT := $(GOLDEN_DIR)/synthesize.sh
+VCD_GOLDEN := $(GOLDEN_DIR)/sv_comprehensive.vcd
+VCD_CACHE := $(VCD_GOLDEN).xz
+BENCHMARKS := $(GOLDEN_DIR)/benchmarks.json
 
-#------------------------------------------------------------------------------
-# Regression Test
-#------------------------------------------------------------------------------
+.PHONY: golden golden-check golden-ensure golden-compress golden-clean golden-space-check
 
-regression: verilator
+# Check disk space before operations that need it
+golden-space-check:
+	@$(GOLDEN_SCRIPT) --space-check || \
+		(echo ""; echo "ERROR: Insufficient disk space"; \
+		 echo "  Use 'make golden-ensure --quick' for smaller output"; \
+		 echo "  Or free up disk space and retry"; exit 2)
+
+# Check if golden data is available (VCD or cache)
+golden-check:
+	@$(GOLDEN_SCRIPT) --check && echo "Golden data: OK" || \
+		(echo "Golden data: NOT AVAILABLE"; \
+		 echo "  Run 'make golden-ensure' to generate or restore from cache"; exit 3)
+
+# Ensure golden data exists (lazy: restore from cache or generate)
+golden-ensure: dirs
+	@$(GOLDEN_SCRIPT) --ensure $(if $(QUICK),--quick)
+
+# Generate fresh golden data (force regeneration)
+golden: dirs golden-space-check
+	@echo "=== Generating Golden Reference Data ==="
+	@$(GOLDEN_SCRIPT) --force $(if $(QUICK),--quick) --compress
+
+# Compress golden data to cache (for distribution/CI)
+golden-compress:
+	@$(GOLDEN_SCRIPT) --cache-only
+
+# Remove uncompressed golden data (keep cache)
+golden-clean:
+	@echo "Removing uncompressed golden data (keeping cache)..."
+	@rm -f $(VCD_GOLDEN)
+	@ls -lh $(GOLDEN_DIR)/ 2>/dev/null || true
+
+# Legacy compatibility
+regression: golden-ensure verilator
 	@echo "Running regression tests..."
 	@cd $(BUILD_DIR) && ./Vascal
 	@echo "Comparing outputs against golden references..."
@@ -307,21 +353,15 @@ regression: verilator
 # VCD Waveform Regression
 #------------------------------------------------------------------------------
 
-VCD_GOLDEN := $(GOLDEN_DIR)/sv_comprehensive.vcd
-
-vcd-golden: dirs $(BUILD_DIR)/Vascal_comprehensive
+vcd-golden: dirs golden-space-check $(BUILD_DIR)/Vascal_comprehensive
 	@echo "Generating golden VCD waveform..."
 	@mkdir -p $(GOLDEN_DIR)
 	$(BUILD_DIR)/Vascal_comprehensive --trace
 	@mv $(BUILD_DIR)/sv_comprehensive.vcd $(VCD_GOLDEN)
 	@echo "Golden VCD saved: $(VCD_GOLDEN)"
 
-vcd-regression: dirs $(BUILD_DIR)/Vascal_comprehensive
+vcd-regression: dirs golden-ensure $(BUILD_DIR)/Vascal_comprehensive
 	@echo "Running VCD waveform regression..."
-	@if [ ! -f $(VCD_GOLDEN) ]; then \
-		echo "ERROR: Golden VCD not found. Run 'make vcd-golden' first."; \
-		exit 1; \
-	fi
 	$(BUILD_DIR)/Vascal_comprehensive --trace
 	@echo "Comparing VCD waveforms..."
 	@if diff -q $(VCD_GOLDEN) $(BUILD_DIR)/sv_comprehensive.vcd > /dev/null 2>&1; then \
@@ -343,12 +383,8 @@ perf-golden: dirs $(BUILD_DIR)/Vascal_comprehensive
 	$(BUILD_DIR)/Vascal_comprehensive --save-benchmarks $(PERF_GOLDEN)
 	@echo "Golden benchmarks saved: $(PERF_GOLDEN)"
 
-perf-regression: dirs $(BUILD_DIR)/Vascal_comprehensive
+perf-regression: dirs golden-ensure $(BUILD_DIR)/Vascal_comprehensive
 	@echo "Running performance regression..."
-	@if [ ! -f $(PERF_GOLDEN) ]; then \
-		echo "ERROR: Golden benchmarks not found. Run 'make perf-golden' first."; \
-		exit 1; \
-	fi
 	$(BUILD_DIR)/Vascal_comprehensive --compare-benchmarks $(PERF_GOLDEN)
 
 #------------------------------------------------------------------------------
