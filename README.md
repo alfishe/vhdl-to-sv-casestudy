@@ -124,14 +124,14 @@ The scaling process has three major stages:
 │                    4-Tap FIR Convolution                        │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
-│   Coeff[-1]    Coeff[0]    Coeff[1]    Coeff[2]                │
+│   Coeff[-1]    Coeff[0]    Coeff[1]    Coeff[2]                 │
 │       │           │           │           │                     │
 │       ▼           ▼           ▼           ▼                     │
-│   ┌───────┐   ┌───────┐   ┌───────┐   ┌───────┐                │
-│   │  ×    │   │  ×    │   │  ×    │   │  ×    │                │
-│   └───┬───┘   └───┬───┘   └───┬───┘   └───┬───┘                │
+│   ┌───────┐   ┌───────┐   ┌───────┐   ┌───────┐                 │
+│   │  ×    │   │  ×    │   │  ×    │   │  ×    │                 │
+│   └───┬───┘   └───┬───┘   └───┬───┘   └───┬───┘                 │
 │       │           │           │           │                     │
-│   Pixel[-1]   Pixel[0]    Pixel[1]    Pixel[2]                 │
+│   Pixel[-1]   Pixel[0]    Pixel[1]    Pixel[2]                  │
 │       │           │           │           │                     │
 │       └───────────┴─────┬─────┴───────────┘                     │
 │                         ▼                                       │
@@ -358,7 +358,7 @@ ascal/
     ├── verilator/         # Co-simulation testbenches (94 tests)
     ├── tb/                # HDL testbenches
     ├── golden/            # Reference data with synthesis
-    └── formal/            # Formal verification setup
+    └── formal/            # Formal verification setup (open for contribution)
 ```
 
 ---
@@ -471,8 +471,8 @@ make cosim-comprehensive     # Co-simulation (94 tests)
 ╔══════════════════════════════════════════════════════════════════╗
 ║              COMPREHENSIVE CO-SIMULATION RESULTS                 ║
 ╠══════════════════════════════════════════════════════════════════╣
-║  1. Nearest neighbor 320x240->640x480        ✓ PASS             ║
-│  ... (94 tests)                                                  │
+║  1. Nearest neighbor 320x240->640x480        ✓ PASS              ║
+║  ... (94 tests)                                                  ║
 ╠══════════════════════════════════════════════════════════════════╣
 ║ TOTAL:  94 passed,   0 failed                                    ║
 ║ Comparisons: 1799950       Pixel mismatches: 0                   ║
@@ -566,7 +566,7 @@ This single initialization difference caused visible artifacts in bilinear inter
 
 - [Test Suite Documentation](test/README.md) – Complete test strategy and targets
 - [Coverage Analysis](test/COVERAGE.md) – Code coverage reports
-- [Formal Verification Setup](test/formal/README.md) – SymbiYosys configuration
+- [Formal Verification Setup](test/formal/README.md) – SymbiYosys config (contribution opportunity)
 - [MiSTer FPGA Project](https://github.com/MiSTer-devel/Main_MiSTer) – Platform using ASCAL
 
 ---
