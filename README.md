@@ -2,17 +2,170 @@
 
 A comprehensive educational example demonstrating proper methodology for porting complex RTL designs from VHDL to SystemVerilog with rigorous verification.
 
-## Executive Summary
+## What is ASCAL?
 
-This repository contains **ASCAL** (Avalon Scaler), a sophisticated video scaling IP core, implemented in both VHDL (original) and SystemVerilog (port). The project demonstrates:
+**ASCAL** (Avalon Scaler) is a high-performance, real-time video scaling engine used in the [MiSTer FPGA](https://github.com/MiSTer-devel/Main_MiSTer) retro gaming platform. It transforms video output from emulated arcade and console cores into properly scaled signals for modern displays.
 
-- **Systematic porting methodology** from VHDL to SystemVerilog
-- **Reference-based verification** ensuring bit-exact equivalence
-- **Comprehensive test infrastructure** with 142 tests across 24 categories
-- **Co-simulation framework** comparing outputs cycle-by-cycle
-- **Golden data management** with synthesis scripts and caching
+### The Problem ASCAL Solves
 
-### Key Results
+Retro gaming systems output non-standard video timings that modern displays cannot accept:
+
+| System | Native Output | Issue |
+|--------|--------------|-------|
+| NES | 256×240 @ 60.1Hz | Non-standard resolution and refresh |
+| Genesis | 320×224 @ 59.92Hz | Unusual refresh rate |
+| Arcade | 384×224 @ 57.5Hz | Variable timing per game |
+| Amiga | 320×256 @ 50Hz | Interlaced PAL timing |
+
+ASCAL bridges this gap by buffering frames in DDR3 memory and outputting at standard HDMI timings (720p, 1080p, 4K) while preserving aspect ratio and applying high-quality interpolation.
+
+### Key Specifications
+
+| Parameter | Value |
+|-----------|-------|
+| Source | TEMLIB 2018-2020 |
+| Code Size | ~3,000 lines (VHDL/SV each) |
+| Max Input Resolution | 2048 × 2048 |
+| Max Output Resolution | 4096 × 4096 |
+| Memory Bus Width | 64 or 128 bits |
+| Color Depth | 24-bit RGB (8:8:8) |
+| Clock Domains | 5 independent |
+| Interpolation Modes | 5 (Nearest, Bilinear, Sharp, Bicubic, Polyphase) |
+| Polyphase Filter Taps | 4 |
+| Fractional Precision | 4–8 bits configurable |
+
+---
+
+## Architecture Overview
+
+### Multi-Clock Domain Design
+
+ASCAL operates across five independent clock domains to decouple input timing from output timing:
+
+| Clock | Purpose | Typical Frequency |
+|-------|---------|-------------------|
+| `i_clk` | Input pixel clock (from core) | 5–50 MHz |
+| `avl_clk` | DDR3 memory interface | 166.6 MHz |
+| `o_clk` | Output pixel clock (HDMI) | 148.5 MHz (1080p) |
+| `poly_clk` | Polyphase coefficient updates | 100 MHz |
+| `pal_clk` | Palette RAM updates | Variable |
+
+### System Block Diagram
+
+```
+┌────────────────────────────────────────────────────────────────────────────────┐
+│                              ASCAL TOP LEVEL                                   │
+├────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                │
+│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐  │
+│  │   i_clk      │    │   avl_clk    │    │   o_clk      │    │  poly_clk    │  │
+│  │   Domain     │    │   Domain     │    │   Domain     │    │  Domain      │  │
+│  ├──────────────┤    ├──────────────┤    ├──────────────┤    ├──────────────┤  │
+│  │              │    │              │    │              │    │              │  │
+│  │  ┌────────┐  │    │  ┌────────┐  │    │  ┌────────┐  │    │  ┌────────┐  │  │
+│  │  │ Input  │  │    │  │ Avalon │  │    │  │ State  │  │    │  │ Coeff  │  │  │
+│  │  │Capture │──┼────┼─▶│ Bus IF │──┼────┼─▶│Machine │  │    │  │ Load   │  │  │
+│  │  └────────┘  │    │  └────────┘  │    │  └────────┘  │    │  └────────┘  │  │
+│  │      │       │    │      ▲       │    │      │       │    │      │       │  │
+│  │      ▼       │    │      │       │    │      ▼       │    │      │       │  │
+│  │  ┌────────┐  │    │    DDR3      │    │  ┌────────┐  │    │      │       │  │
+│  │  │Downscl │  │    │   Memory     │    │  │ HSCAL  │◀─┼────┼──────┘       │  │
+│  │  │Divider │  │    │   Buffer     │    │  │  Horiz │  │                   │  │
+│  │  └────────┘  │    │              │    │  │ Scaler │  │                   │  │
+│  │      │       │    │              │    │  └────────┘  │                   │  │
+│  │      ▼       │    │              │    │      │       │                   │  │
+│  │  ┌────────┐  │    │              │    │      ▼       │                   │  │
+│  │  │ Input  │──┼────┼──────────────┼────┼─▶┌────────┐  │                   │  │
+│  │  │ Buffer │  │    │              │    │  │4×Line  │  │                   │  │
+│  │  └────────┘  │    │              │    │  │Buffers │  │                   │  │
+│  │              │    │              │    │  └────────┘  │                   │  │
+│  │              │    │              │    │      │       │                   │  │
+│  │              │    │              │    │      ▼       │                   │  │
+│  │              │    │              │    │  ┌────────┐  │                   │  │
+│  │              │    │              │    │  │ VSCAL  │◀─┼───────────────────┘  │
+│  │              │    │              │    │  │  Vert  │  │                      │
+│  │              │    │              │    │  │ Scaler │  │                      │
+│  │              │    │              │    │  └────────┘  │                      │
+│  │              │    │              │    │      │       │                      │
+│  │              │    │              │    │      ▼       │                      │
+│  │              │    │              │    │  ┌────────┐  │                      │
+│  │              │    │              │    │  │ Output │──┼──▶ o_r, o_g, o_b     │
+│  │              │    │              │    │  │ Timing │──┼──▶ o_hs, o_vs, o_de  │
+│  │              │    │              │    │  └────────┘  │                      │
+│  └──────────────┘    └──────────────┘    └──────────────┘                      │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Data Flow Pipeline
+
+The scaling process has three major stages:
+
+#### Stage 1: Input Processing (`i_clk` domain)
+- **Resolution Detection**: Counts pixel enable pulses to determine frame size
+- **Interlace Handling**: Detects progressive vs interlaced input
+- **Optional Downscaling**: Pre-processes oversized inputs
+- **Framebuffer Packing**: Packs pixels into 64/128-bit words for DDR3
+
+#### Stage 2: Memory Interface (`avl_clk` domain)
+- **Double/Triple Buffering**: Prevents screen tearing
+- **Avalon Burst Transfers**: Maximizes DDR3 throughput
+- **Bank Switching**: Toggles read/write buffers at frame boundaries
+
+#### Stage 3: Scaling Engine (`o_clk` domain)
+- **Horizontal Scaler (HSCAL)**: 4-tap FIR filter with polyphase coefficients
+- **Line Buffers**: 4× scanline cache in block RAM
+- **Vertical Scaler (VSCAL)**: 4-tap vertical convolution
+- **Output Timing (OSWEEP)**: Generates HDMI sync signals
+
+### Interpolation Modes
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    4-Tap FIR Convolution                        │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│   Coeff[-1]    Coeff[0]    Coeff[1]    Coeff[2]                │
+│       │           │           │           │                     │
+│       ▼           ▼           ▼           ▼                     │
+│   ┌───────┐   ┌───────┐   ┌───────┐   ┌───────┐                │
+│   │  ×    │   │  ×    │   │  ×    │   │  ×    │                │
+│   └───┬───┘   └───┬───┘   └───┬───┘   └───┬───┘                │
+│       │           │           │           │                     │
+│   Pixel[-1]   Pixel[0]    Pixel[1]    Pixel[2]                 │
+│       │           │           │           │                     │
+│       └───────────┴─────┬─────┴───────────┘                     │
+│                         ▼                                       │
+│                    ┌─────────┐                                  │
+│                    │   Σ     │                                  │
+│                    └────┬────┘                                  │
+│                         ▼                                       │
+│                   Output Pixel                                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+| Mode | Algorithm | Quality | DSP Usage |
+|------|-----------|---------|-----------|
+| 0 | Nearest Neighbor | Sharp pixels, aliasing | None |
+| 1 | Bilinear | Smooth, some blur | Low |
+| 2 | Sharp Bilinear | Enhanced edges | Low |
+| 3 | Bicubic | High quality | Medium |
+| 4 | Polyphase | Best quality, configurable | High |
+
+### Resource Utilization (Cyclone V)
+
+| Resource | Usage |
+|----------|-------|
+| ALMs | 2,500–4,000 |
+| DSP Blocks | 8–12 |
+| M10K RAM | 20–40 blocks |
+
+---
+
+## The Porting Case Study
+
+### Executive Summary
+
+This repository contains ASCAL implemented in both **VHDL** (original) and **SystemVerilog** (port), along with comprehensive verification infrastructure proving bit-exact equivalence.
 
 | Metric | Value |
 |--------|-------|
@@ -20,18 +173,15 @@ This repository contains **ASCAL** (Avalon Scaler), a sophisticated video scalin
 | Co-simulation Comparisons | 1.8M+ |
 | Pixel Mismatches | **0** |
 | Code Coverage | ~80% |
-| Verification Confidence | **High** |
-
-## Background
 
 ### The Challenge
 
-ASCAL is a feature-rich video scaler originally written in VHDL (~3,000 lines). Porting it to SystemVerilog required:
+Porting 3,000 lines of complex RTL between languages requires:
 
-1. **Language translation** - VHDL constructs to SV equivalents
-2. **Behavioral preservation** - Identical functionality
-3. **Timing equivalence** - Cycle-accurate output matching
-4. **Edge case handling** - All operating modes verified
+1. **Language translation** – VHDL constructs to SV equivalents
+2. **Behavioral preservation** – Identical functionality
+3. **Timing equivalence** – Cycle-accurate output matching
+4. **Edge case handling** – All operating modes verified
 
 ### Why This Matters
 
@@ -44,6 +194,8 @@ Hardware design porting is error-prone. Subtle differences in:
 
 ...can cause functional failures that only manifest in specific conditions.
 
+---
+
 ## Project Structure
 
 ```
@@ -51,7 +203,7 @@ ascal/
 ├── README.md              # This document
 ├── .gitignore             # Repository ignore rules
 │
-├── ascal.vhd              # VHDL reference (original)
+├── ascal.vhd              # VHDL reference (original, 3057 lines)
 ├── ascal.sv               # SystemVerilog port (verified)
 │
 └── test/                  # Verification infrastructure
@@ -65,11 +217,13 @@ ascal/
     └── formal/            # Formal verification setup
 ```
 
+---
+
 ## Verification Strategy
 
 ### Approach: Reference-Based Co-Simulation
 
-The VHDL implementation is treated as the **golden reference**. The verification strategy proves the SystemVerilog port produces **identical outputs** for any input.
+The VHDL implementation is treated as the **golden reference**. The verification proves the SystemVerilog port produces **identical outputs** for any input.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -90,7 +244,6 @@ The VHDL implementation is treated as the **golden reference**. The verification
     ┌─────────────┐                   ┌─────────────┐
     │   Outputs   │                   │   Outputs   │
     │ R,G,B,DE,HS │                   │ R,G,B,DE,HS │
-    │   VS,VBL    │                   │   VS,VBL    │
     └──────┬──────┘                   └──────┬──────┘
            │                                 │
            └────────────┬────────────────────┘
@@ -136,9 +289,11 @@ The VHDL implementation is treated as the **golden reference**. The verification
 |--------|-------------|-----------|
 | Pixel data (R,G,B) | Exact match | 0 |
 | Display enable (DE) | Exact match | 0 |
-| Sync signals (HS,VS) | Match | ±1 cycle (testbench jitter) |
+| Sync signals (HS,VS) | Match | ±1 cycle |
 
 **Primary criterion**: Zero pixel mismatches across all test cases.
+
+---
 
 ## Quick Start
 
@@ -153,7 +308,7 @@ brew install --cask ghdl
 sudo apt install verilator ghdl
 ```
 
-### Run Full Verification
+### Run Verification
 
 ```bash
 cd test
@@ -164,7 +319,6 @@ make test-full
 # Or run components separately:
 make test                    # Unified tests (48, fast)
 make cosim-comprehensive     # Co-simulation (94 tests)
-make cosim                   # Basic co-simulation
 ```
 
 ### Expected Output
@@ -174,7 +328,6 @@ make cosim                   # Basic co-simulation
 ║              COMPREHENSIVE CO-SIMULATION RESULTS                 ║
 ╠══════════════════════════════════════════════════════════════════╣
 ║  1. Nearest neighbor 320x240->640x480        ✓ PASS             ║
-║  2. Bilinear 320x240->640x480                ✓ PASS             ║
 │  ... (94 tests)                                                  │
 ╠══════════════════════════════════════════════════════════════════╣
 ║ TOTAL:  94 passed,   0 failed                                    ║
@@ -184,42 +337,35 @@ make cosim                   # Basic co-simulation
 ✓ Co-simulation PASSED - Full equivalence verified!
 ```
 
+---
+
 ## Porting Methodology
 
 ### Phase 1: Structural Translation
 
-1. **Module structure** - Translate entity/architecture to module
-2. **Port declarations** - Map VHDL types to SV equivalents
-3. **Signal declarations** - Preserve widths and signedness
-4. **Process blocks** - Convert to always_ff/always_comb
+1. **Module structure** – Translate entity/architecture to module
+2. **Port declarations** – Map VHDL types to SV equivalents
+3. **Signal declarations** – Preserve widths and signedness
+4. **Process blocks** – Convert to always_ff/always_comb
 
 ### Phase 2: Behavioral Translation
 
-1. **Operators** - Map VHDL operators to SV
-2. **Type conversions** - Handle signed/unsigned explicitly
-3. **Attributes** - Translate 'range, 'length, etc.
-4. **Generate blocks** - Convert to SV generate syntax
+1. **Operators** – Map VHDL operators to SV
+2. **Type conversions** – Handle signed/unsigned explicitly
+3. **Attributes** – Translate 'range, 'length, etc.
+4. **Generate blocks** – Convert to SV generate syntax
 
 ### Phase 3: Verification
 
-1. **Compilation** - Fix syntax errors, warnings
-2. **Basic tests** - Smoke test each feature
-3. **Co-simulation** - Compare against VHDL reference
-4. **Debug mismatches** - Fix behavioral differences
-5. **Regression** - Ensure fixes don't break other tests
+1. **Compilation** – Fix syntax errors, warnings
+2. **Basic tests** – Smoke test each feature
+3. **Co-simulation** – Compare against VHDL reference
+4. **Debug mismatches** – Fix behavioral differences
+5. **Regression** – Ensure fixes don't break other tests
 
-### Key Differences Found
+### Critical Bug Found: Pipeline Initialization
 
-| Issue | VHDL Behavior | Initial SV | Fix |
-|-------|---------------|------------|-----|
-| Reset initialization | `'U'` (undefined) | `1'b0` | Initialize to same value as VHDL |
-| Pipeline registers | Implicit init | Explicit `<= '1` | Match VHDL reset values |
-| Edge detection | XOR-based sync | Missing sync | Add synchronizer registers |
-| Operator precedence | Different | Different | Add explicit parentheses |
-
-### Critical Fix Example
-
-The most significant bug found was in pipeline initialization:
+The most significant bug was in pipeline register initialization:
 
 ```vhdl
 -- VHDL: o_pev initialized to all-1s prevents border override
@@ -239,40 +385,9 @@ always_ff @(posedge o_clk) begin
     o_pev <= '1;  // Must match VHDL
 ```
 
-## Test Infrastructure Details
+This single initialization difference caused visible artifacts in bilinear interpolation mode. Reference-based co-simulation caught it immediately.
 
-### Golden Data Management
-
-Large reference files (VCD waveforms ~27GB) are:
-- **Gitignored** - Not stored in repository
-- **Synthesizable** - Can be regenerated from tests
-- **Cacheable** - Compressed to ~576MB with xz
-- **Lazy loaded** - Restored/generated on demand
-
-```bash
-make golden-ensure    # Restore from cache or generate
-make golden-compress  # Create compressed cache
-make golden-check     # Verify availability
-```
-
-### Disk Space Handling
-
-Tests automatically check available disk space before operations:
-
-```bash
-$ make test-full
-[golden] Disk space OK: 2042MB available, 31500MB required
-[golden] Ensuring golden data availability...
-```
-
-### Coverage Analysis
-
-```bash
-make coverage
-# Reports in build/coverage_annotate/
-```
-
-Current coverage: ~69% line, ~80% branch. See [test/COVERAGE.md](test/COVERAGE.md).
+---
 
 ## Conclusion
 
@@ -287,11 +402,11 @@ Current coverage: ~69% line, ~80% branch. See [test/COVERAGE.md](test/COVERAGE.m
 
 ### Lessons Learned
 
-1. **Reference-based verification is essential** - Unit tests alone miss subtle behavioral differences
-2. **Initialization matters** - VHDL `'U'` vs SV `1'b0` caused the most significant bug
-3. **Cycle-accurate comparison catches everything** - No behavioral difference escapes
-4. **Automate golden data management** - Large files need synthesis scripts, not storage
-5. **Test infrastructure is worth the investment** - 142 tests provide confidence for future changes
+1. **Reference-based verification is essential** – Unit tests alone miss subtle behavioral differences
+2. **Initialization matters** – VHDL `'U'` vs SV `1'b0` caused the most significant bug
+3. **Cycle-accurate comparison catches everything** – No behavioral difference escapes
+4. **Automate golden data management** – Large files need synthesis scripts, not storage
+5. **Test infrastructure is worth the investment** – 142 tests provide confidence for future changes
 
 ### Recommendations for Similar Projects
 
@@ -301,16 +416,14 @@ Current coverage: ~69% line, ~80% branch. See [test/COVERAGE.md](test/COVERAGE.m
 4. Document all behavioral differences found
 5. Maintain test infrastructure alongside RTL
 
+---
+
 ## References
 
-- [Test Suite Documentation](test/README.md)
-- [Coverage Analysis](test/COVERAGE.md)
-- [Formal Verification Setup](test/formal/README.md)
-- [Golden Data Management](test/golden/synthesize.sh)
-
-## License
-
-This educational case study is provided for learning purposes. See individual source files for licensing information.
+- [Test Suite Documentation](test/README.md) – Complete test strategy and targets
+- [Coverage Analysis](test/COVERAGE.md) – Code coverage reports
+- [Formal Verification Setup](test/formal/README.md) – SymbiYosys configuration
+- [MiSTer FPGA Project](https://github.com/MiSTer-devel/Main_MiSTer) – Platform using ASCAL
 
 ---
 
