@@ -1,262 +1,320 @@
 # ASCAL Verification Test Suite
 
-Test infrastructure for verifying the SystemVerilog port of ASCAL (Avalon Scaler) against the original VHDL reference implementation.
+Comprehensive test infrastructure for verifying the SystemVerilog port of ASCAL (Avalon Scaler) against the original VHDL reference implementation.
 
-## Architecture
+## Verification Philosophy
+
+This test suite implements **reference-based verification**: the original VHDL implementation is treated as the golden reference, and the SystemVerilog port must produce **bit-identical outputs** for identical inputs.
+
+### Why Reference-Based Verification?
+
+When porting RTL between languages, traditional testing approaches have limitations:
+
+| Approach | Limitation |
+|----------|------------|
+| Unit tests | May not catch subtle behavioral differences |
+| Waveform inspection | Manual, doesn't scale |
+| Formal verification | Complex setup, may not cover all features |
+
+Reference-based co-simulation solves these problems by running both implementations in parallel and comparing outputs cycle-by-cycle.
+
+### Verification Architecture
 
 ```
-VHDL (ascal.vhd)          SystemVerilog (ascal.sv)
-      │                           │
-      ▼                           ▼
-   GHDL                      Verilator
-      │                           │
-      ▼                           ▼
- vhdl_output.log ◄──Compare──► SV outputs
+                    ┌─────────────────────────────────────────────┐
+                    │            Shared Test Stimulus             │
+                    │  (video frames, control signals, memory)    │
+                    └──────────────────┬──────────────────────────┘
+                                       │
+              ┌────────────────────────┴────────────────────────┐
+              ▼                                                 ▼
+    ┌─────────────────┐                               ┌─────────────────┐
+    │   VHDL (GHDL)   │                               │  SV (Verilator) │
+    │   ascal.vhd     │                               │   ascal.sv      │
+    │   REFERENCE     │                               │   UNDER TEST    │
+    └────────┬────────┘                               └────────┬────────┘
+             │                                                  │
+             ▼                                                  ▼
+    ┌─────────────────┐                               ┌─────────────────┐
+    │  Output Capture │                               │  Output Capture │
+    │  - Pixel RGB    │                               │  - Pixel RGB    │
+    │  - Sync signals │                               │  - Sync signals │
+    │  - Memory ops   │                               │  - Memory ops   │
+    └────────┬────────┘                               └────────┬────────┘
+             │                                                  │
+             └──────────────────┬───────────────────────────────┘
+                                ▼
+                    ┌─────────────────────┐
+                    │   Cycle-by-Cycle    │
+                    │     Comparator      │
+                    └──────────┬──────────┘
+                               │
+                               ▼
+                    ┌─────────────────────┐
+                    │   PASS: 0 mismatches│
+                    │   FAIL: N mismatches│
+                    └─────────────────────┘
 ```
-
-- **VHDL is the reference** - any mismatch means the SV port needs fixing
-- **Cycle-accurate comparison** - outputs are compared every clock cycle
-- **Same stimuli** - both models receive identical input patterns
 
 ## Quick Start
 
 ```bash
-# Run comprehensive co-simulation (recommended - 63 tests)
+# Run full verification suite (94 tests + co-simulation)
+make test-full
+
+# Run comprehensive co-simulation only
 make cosim-comprehensive
 
-# Run basic co-simulation
-make cosim
-
-# Run unified test suite (Verilator only)
+# Run unified tests (Verilator only, faster)
 make test
-
-# Check available tools
-make check-tools
 
 # Show all options
 make help
 ```
 
-## Requirements
+## Test Organization
 
-### Minimum
-- **Verilator** (>= 5.0) - SystemVerilog simulator
-- **GHDL** (>= 2.0) - VHDL simulator
-- **GNU Make**
-- **g++/clang++** with C++17 support
-
-### Optional
-- **ModelSim/Questa** - mixed-language simulation
-- **Synopsys VCS** - mixed-language simulation
-- **Cadence Xcelium** - mixed-language simulation
-
-### macOS Installation
-
-```bash
-brew install verilator
-brew install --cask ghdl
-```
-
-### Linux Installation
-
-```bash
-# Ubuntu/Debian
-sudo apt install verilator ghdl
-
-# Arch
-sudo pacman -S verilator ghdl
-```
-
-## Test Targets
-
-### Primary Targets
-
-| Target | Description |
-|--------|-------------|
-| `make cosim-comprehensive` | Full 63-test suite with VHDL comparison (recommended) |
-| `make cosim` | Basic co-simulation |
-| `make test` | Unified test suite (Verilator only) |
-| `make ghdl-ref` | Generate VHDL reference outputs only |
-
-### Development Targets
-
-| Target | Description |
-|--------|-------------|
-| `make verilator` | Build and run Verilator standalone |
-| `make verilator-lint` | Lint SystemVerilog (no simulation) |
-| `make test-trace` | Run tests with VCD waveform output |
-| `make test-group GROUP=NAME` | Run specific test group |
-| `make coverage` | Run with code coverage instrumentation |
-
-### Advanced Targets
-
-| Target | Description |
-|--------|-------------|
-| `make compare` | Mixed-language comparison (requires ModelSim/Questa) |
-| `make vcs-compare` | Mixed-language with VCS |
-| `make xrun-compare` | Mixed-language with Xcelium |
-| `make formal-setup` | Setup for formal equivalence checking |
-| `make vcd-golden` | Generate golden VCD waveform reference |
-| `make vcd-regression` | Compare current VCD against golden |
-
-## Test Suite Overview
-
-The comprehensive test suite includes **63 tests** organized into **16 groups**:
-
-| Group | Tests | Description |
-|-------|-------|-------------|
-| 1. INTERPOLATION MODES | 1-5 | Nearest, bilinear, sharp bilinear, bicubic, polyphase |
-| 2. FORMAT HANDLING | 6-8 | 16bpp 565, 24bpp, 32bpp formats |
-| 3. SCALING RATIOS | 9-14 | 2x, 4x, 1x passthrough, downscale, non-integer, asymmetric |
-| 4. BUFFER MODES | 15-16 | Single and triple buffering |
-| 5. INTERLACED | 17-18 | Weave and bob deinterlacing |
-| 6. SPECIAL FEATURES | 19-20 | Border color, VRR mode |
-| 7. COMBINATIONS | 21-24 | Multi-feature combinations |
-| 8. ALPHA CHANNEL | 25-26 | 32bpp alpha handling |
-| 9. POLYPHASE FILTERS | 27-29 | Lanczos, soft, flat filter coefficients |
-| 10. RESOLUTION CHANGES | 30-35 | Dynamic resolution, extreme aspect ratios |
-| 11. MEMORY STRESS | 36-40 | Bus contention simulation |
-| 12. POLYPHASE EDGE CASES | 54-58 | Coefficient extremes and reloading |
-| 13. PALETTE MODES | 41-45 | 8-bit indexed color modes |
-| 14. FRAMEBUFFER | 46-50 | Direct framebuffer read modes |
-| 15. STABILITY | 51-53 | Long-running 100+ frame tests |
-| 16. ADDITIONAL EDGE CASES | 59-63 | Clock gating, mode changes, format stress |
-
-## Configuration Parameters
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `N_DW` | 128 | Data bus width (64 or 128) |
-| `N_AW` | 32 | Address bus width |
-| `FRAC` | 4 | Fractional bits for interpolation (4-8) |
-
-Example:
-```bash
-make cosim-comprehensive N_DW=64 FRAC=8
-```
-
-## Directory Structure
+### Test Hierarchy
 
 ```
 test/
-├── Makefile                    # Build system
-├── README.md                   # This file
-├── build/                      # Build artifacts (generated)
-├── golden/                     # Golden reference outputs
-├── verilator/
-│   ├── comprehensive_cosim_tb.cpp  # Main 63-test suite
+├── Makefile                 # Build orchestration
+├── README.md                # This file
+│
+├── src/                     # Unified test framework
+│   └── ascal_test.cpp       # 48 standalone tests
+│
+├── verilator/               # Co-simulation testbenches
+│   ├── comprehensive_cosim_tb.cpp  # 94-test full suite
 │   ├── cosim_tb.cpp               # Basic co-simulation
-│   └── ascal_verilator_tb.cpp     # Standalone Verilator tests
-├── tb/
-│   ├── ascal_ref_tb.vhd          # VHDL reference testbench
-│   ├── ascal_comprehensive_tb.vhd # VHDL comprehensive tests
-│   └── ascal_tb.sv               # SystemVerilog testbench
-├── src/
-│   └── ascal_test.cpp            # Unified test framework
-├── formal/
-│   ├── ascal_equiv.sby          # SymbiYosys equivalence config
-│   └── README.md                # Formal verification docs
-└── scripts/
-    └── run_cosim.sh             # Co-simulation helper script
+│   ├── video_test.cpp             # Extended video testing
+│   └── video_io.h                 # FFmpeg integration
+│
+├── tb/                      # HDL testbenches
+│   ├── ascal_ref_tb.vhd          # VHDL reference generator
+│   ├── ascal_comprehensive_tb.vhd # VHDL comprehensive
+│   └── ascal_tb.sv               # SV standalone
+│
+├── golden/                  # Reference data management
+│   ├── synthesize.sh            # Lazy generation with caching
+│   └── benchmarks.json          # Performance baselines
+│
+├── formal/                  # Formal verification setup
+│   ├── ascal_equiv.sby          # SymbiYosys config
+│   └── README.md
+│
+└── scripts/                 # Helper scripts
+    └── run_cosim.sh
 ```
 
-## Interpreting Results
+### Test Categories
 
-A successful run shows:
+| Category | Tests | Purpose |
+|----------|-------|---------|
+| **Interpolation** | 5 | Verify all scaling algorithms (nearest, bilinear, bicubic, polyphase) |
+| **Resolution** | 8 | Scale factors from 1x to 4x, downscaling, asymmetric |
+| **Format** | 5 | Pixel formats: 8/16/24/32-bit |
+| **Buffering** | 3 | Single/triple buffer, freeze mode |
+| **Interlace** | 2 | Bob and weave deinterlacing |
+| **Special** | 7 | VRR, borders, framebuffer mode, palettes |
+| **Stress** | 7 | Memory contention, rapid mode changes |
+| **Edge Cases** | 6 | Minimum resolution, clock gating, odd dimensions |
+| **Verification** | 5 | Timing accuracy, sync generation |
+| **DDR Timing** | 5 | CAS latency, burst gaps, turnaround |
+| **Fuzz** | 10 | Random parameter combinations |
+| **Latency** | 4 | Pipeline latency measurement |
+| **Bandwidth** | 5 | Memory bandwidth profiling |
+| **Multi-Clock** | 3 | Cross-clock domain verification |
+| **Stability** | 3 | 100+ frame endurance runs |
+
+## Pass/Fail Criteria
+
+### Primary Criterion: Pixel-Perfect Match
+
+```
+PASS: All output pixels match between VHDL and SV
+FAIL: Any pixel mismatch (R, G, or B channel)
+```
+
+### Secondary Criteria
+
+| Signal | Tolerance | Notes |
+|--------|-----------|-------|
+| `o_r`, `o_g`, `o_b` | **0** (exact) | Pixel data must match exactly |
+| `o_de` | **0** (exact) | Display enable timing critical |
+| `o_hs`, `o_vs` | ±1 cycle | Sync timing may have testbench jitter |
+| `avl_*` | Behavioral | Memory interface functionally equivalent |
+
+### Result Interpretation
+
 ```
 ╔══════════════════════════════════════════════════════════════════╗
 ║              COMPREHENSIVE CO-SIMULATION RESULTS                 ║
-...
-║ TOTAL:  63 passed,   0 failed                                    ║
-║ Comparisons: 396650        Pixel mismatches: 0                  ║
+╠══════════════════════════════════════════════════════════════════╣
+║ TOTAL:  94 passed,   0 failed                                    ║
+║ Comparisons: 1799950       Pixel mismatches: 0                  ║  ← CRITICAL
 ╚══════════════════════════════════════════════════════════════════╝
 
 ✓ Co-simulation PASSED - Full equivalence verified!
 ```
 
-Key metrics:
-- **Tests passed/failed**: All 63 tests should pass
-- **Comparisons**: Total output sample comparisons (VHDL vs SV)
-- **Pixel mismatches**: Should be 0 for full equivalence
+- **Pixel mismatches: 0** = Port is correct
+- **Pixel mismatches: N** = Port has bugs, investigate
 
-## Code Coverage
+## Test Targets Reference
+
+### Primary Targets
+
+| Target | Tests | Time | Description |
+|--------|-------|------|-------------|
+| `make test-full` | 142 | ~3 min | Complete suite: unified + co-sim + golden |
+| `make cosim-comprehensive` | 94 | ~30s | Full VHDL/SV comparison |
+| `make test` | 48 | ~15s | Unified tests (SV only) |
+| `make cosim` | 23 | ~20s | Basic co-simulation |
+
+### Development Targets
+
+| Target | Description |
+|--------|-------------|
+| `make test-trace` | Run with VCD waveform output |
+| `make test-group GROUP=X` | Run specific group (INTERPOLATION, STRESS, etc.) |
+| `make verilator-lint` | Lint SV without simulation |
+| `make coverage` | Generate code coverage report |
+
+### Golden Data Management
+
+| Target | Description |
+|--------|-------------|
+| `make golden-ensure` | Lazy load: restore from cache or generate |
+| `make golden` | Force regenerate reference data |
+| `make golden-compress` | Compress VCD to cache (~576MB from 27GB) |
+| `make golden-check` | Verify golden data availability |
+
+### Advanced/Commercial Tools
+
+| Target | Tool Required | Description |
+|--------|---------------|-------------|
+| `make compare` | ModelSim/Questa | Mixed-language sim |
+| `make vcs-compare` | Synopsys VCS | Mixed-language sim |
+| `make xrun-compare` | Cadence Xcelium | Mixed-language sim |
+| `make formal-setup` | SymbiYosys | Formal equivalence |
+
+## Requirements
+
+### Minimum (Open Source)
+
+| Tool | Version | Purpose |
+|------|---------|---------|
+| Verilator | >= 5.0 | SystemVerilog simulation |
+| GHDL | >= 2.0 | VHDL simulation |
+| GNU Make | any | Build orchestration |
+| g++/clang++ | C++17 | Testbench compilation |
+
+### Installation
 
 ```bash
-make coverage
-```
-
-Coverage reports are generated in `build/coverage_annotate/`. Current coverage: approximately 69% line coverage, 80% branch coverage.
-
-## Formal Verification
-
-For formal equivalence checking between VHDL and SystemVerilog:
-
-```bash
-make formal-setup
-```
-
-See `formal/README.md` for detailed instructions. Open-source tooling uses SymbiYosys with GHDL; commercial options include Synopsys Formality and Cadence Conformal.
-
-## Output Files
-
-After running tests:
-
-```
-build/
-├── vhdl_output.log              # VHDL reference cycle-by-cycle output
-├── vhdl_comprehensive_output.log # VHDL comprehensive test output
-├── vhdl_trace.vcd               # VHDL waveform
-├── cosim.vcd                    # SV waveform
-├── Vascal_comprehensive         # Comprehensive test executable
-└── verilator_comprehensive/     # Verilator build artifacts
-```
-
-## Debugging Mismatches
-
-If co-simulation reports mismatches:
-
-1. **View waveforms:**
-   ```bash
-   gtkwave build/vhdl_trace.vcd build/cosim.vcd
-   ```
-
-2. **Check specific signals:**
-   - `o_r`, `o_g`, `o_b` - pixel data
-   - `o_hs`, `o_vs` - sync signals
-   - `o_de` - display enable
-
-3. **Compare state machines:**
-   Look for divergence in internal FSM states
-
-4. **Check arithmetic:**
-   Interpolation calculations may have precision differences
-
-## Troubleshooting
-
-### GHDL not found
-```bash
-# macOS - GHDL is installed as a cask
+# macOS
+brew install verilator
 brew install --cask ghdl
+
+# Ubuntu/Debian
+sudo apt install verilator ghdl
+
+# Arch Linux
+sudo pacman -S verilator ghdl
 ```
 
-### Verilator warnings
-Warnings during compilation are expected (width mismatches in legacy code). The `-Wno-fatal` flag allows the build to continue. Use `make verilator-lint` to see all warnings.
+### Optional Tools
 
-### Build failures
+- **FFmpeg** - Video file I/O for extended tests
+- **GTKWave** - Waveform viewing
+- **ModelSim/Questa/VCS/Xcelium** - Commercial mixed-language
+
+## Configuration Parameters
+
+| Parameter | Default | Options | Description |
+|-----------|---------|---------|-------------|
+| `N_DW` | 128 | 64, 128 | Memory data bus width |
+| `N_AW` | 32 | any | Memory address width |
+| `FRAC` | 4 | 4-8 | Interpolation precision |
+| `QUICK` | 0 | 0, 1 | Fast mode (smaller outputs) |
+
 ```bash
-make clean
+# Example: Test with 64-bit bus and 8-bit fraction
+make test-full N_DW=64 FRAC=8
+```
+
+## Debugging Failures
+
+### 1. Identify Failing Test
+
+```bash
+make cosim-comprehensive 2>&1 | grep FAIL
+```
+
+### 2. Generate Waveforms
+
+```bash
+make test-trace
+gtkwave build/cosim.vcd
+```
+
+### 3. Compare Signals
+
+Key signals to examine:
+- `o_r`, `o_g`, `o_b` - Output pixels
+- `o_de` - Display enable (active region)
+- Internal FSM states
+- Memory request/response timing
+
+### 4. Common Issues
+
+| Symptom | Likely Cause |
+|---------|--------------|
+| Pixel offset | Pipeline depth mismatch |
+| Color shift | Arithmetic precision difference |
+| Timing drift | Clock domain crossing issue |
+| Random failures | Uninitialized registers |
+
+## Extending the Test Suite
+
+### Adding a New Test
+
+1. Add test function in `verilator/comprehensive_cosim_tb.cpp`:
+```cpp
+bool test_my_feature() {
+    setup_input(...);
+    run_cycles(N);
+    return verify_output(...);
+}
+```
+
+2. Register in test list and update count
+
+3. Run and verify:
+```bash
 make cosim-comprehensive
 ```
 
-### Memory errors
-Large frame buffers may exceed default stack:
-```bash
-ulimit -s unlimited
-```
+### Adding a New Test Group
 
-## Adding New Tests
+1. Define group in `src/ascal_test.cpp`
+2. Add to Makefile `test-group` target
+3. Document in this README
 
-1. Add test to `verilator/comprehensive_cosim_tb.cpp`
-2. Update test count in results summary
-3. Run `make cosim-comprehensive` to verify
-4. Update this README if adding new groups
+## Performance Benchmarks
+
+Typical execution times (M1 Mac):
+
+| Test Suite | Cycles | Time | Speed |
+|------------|--------|------|-------|
+| Unified (48 tests) | 45M | 15s | 3.0 MHz |
+| Comprehensive (94 tests) | 63M | 21s | 3.0 MHz |
+| Full (142 tests + co-sim) | 68M | 180s | 0.4 MHz |
+
+## See Also
+
+- [Root README](../README.md) - Project overview and porting methodology
+- [COVERAGE.md](COVERAGE.md) - Code coverage analysis
+- [formal/README.md](formal/README.md) - Formal verification setup
+- [golden/synthesize.sh](golden/synthesize.sh) - Reference data management
