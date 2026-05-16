@@ -151,6 +151,150 @@ The scaling process has three major stages:
 | 3 | Bicubic | High quality | Medium |
 | 4 | Polyphase | Best quality, configurable | High |
 
+---
+
+## Polyphase Filtering Deep Dive
+
+Understanding polyphase filtering is essential for porting and testing ASCAL, as it represents the core mathematical operation and the most complex verification challenge.
+
+### The Scaling Problem
+
+When scaling 240p to 1080p, output pixels land *between* source pixels:
+
+```
+Source pixels:   S0        S1        S2        S3
+                 |         |         |         |
+Output pixels:  O0  O1  O2  O3  O4  O5  O6  O7  O8 ...
+```
+
+Output pixel O3 falls between S0 and S1. What color should it be?
+
+- **Nearest Neighbor**: Snap to closest → blocky
+- **Bilinear**: Blend two neighbors → blurry
+- **Polyphase**: Convolve four neighbors with configurable weights → sharp and customizable
+
+### Phase Accumulator
+
+The scaler tracks position with a **phase accumulator**:
+
+```
+Step size = source_width / output_width (e.g., 240/1080 ≈ 0.222)
+
+Output pixel:    0     1     2     3     4     5     6
+Accumulator:   0.00  0.22  0.44  0.67  0.89  1.11  1.33
+                 ↓     ↓     ↓     ↓     ↓     ↓     ↓
+Center pixel:   S0    S0    S0    S0    S0    S1    S1
+Phase index:     0     4     7    11    14     2     5
+```
+
+- **Integer part** → which source pixel to center on
+- **Fractional part** → index into coefficient lookup table (16 or 256 entries)
+
+### Coefficient Lookup Table
+
+Each phase has a 4-tap coefficient vector stored in Block RAM:
+
+```
+Source:  ···  P[-1]────────P[0]────────P[1]────────P[2]  ···
+                │              │              │              │
+              Tap -1         Tap 0         Tap 1         Tap 2
+                ←─────────── 4-tap window ──────────────────►
+
+Phase  0 (on pixel):     [ C-1,  C0,   C1,   C2  ]
+Phase  8 (halfway):      [ C-1,  C0,   C1,   C2  ]  ← different weights
+Phase 15 (near next):    [ C-1,  C0,   C1,   C2  ]
+```
+
+Output = P[-1]×C[-1] + P[0]×C[0] + P[1]×C[1] + P[2]×C[2]
+
+### Coefficient Examples
+
+Weights must sum to **256** (fixed-point 1.0):
+
+```
+Nearest Neighbor (all phases identical):
+  [ 0, 256, 0, 0 ]  → 100% of center pixel
+
+Bilinear (phase 8 = halfway):
+  [ 0, 128, 128, 0 ]  → 50/50 blend of P0 and P1
+
+Bicubic (phase 8 = halfway, with negative lobes):
+  [ -32, 160, 160, -32 ]  → sharpening via subtraction
+       ↑              ↑
+   Negative lobes create edge enhancement
+```
+
+### Why Negative Coefficients Matter
+
+Negative outer taps create **sharpening** by subtracting neighboring pixel influence:
+
+```
+Source pixels:  P-1=10   P0=10   P1=200   P2=200  (dark-to-bright edge)
+
+Bilinear at 50%:
+  10×0 + 10×128 + 200×128 + 200×0 = 26880/256 = 105  (gradual blend)
+
+Bicubic at 50%:
+  10×(-32) + 10×160 + 200×160 + 200×(-32)
+  = -320 + 1600 + 32000 - 6400 = 26880/256 = 105  (same average)
+
+But at the edge transition, bicubic produces STEEPER slope → sharper image
+```
+
+**Trade-off**: Too-strong negative lobes cause "ringing" (dark halos around bright edges).
+
+### Scanline Simulation
+
+Polyphase enables CRT scanline effects without extra hardware:
+
+```
+At 2× vertical scale, phases alternate: 0, 8, 0, 8, ...
+
+Phase 0 (row center):  [ 0, 256, 0, 0 ]  → full brightness
+Phase 8 (row gap):     [ 0,   0, 0, 0 ]  → black gap
+
+Result:
+  Source row S0:   ████████████████
+  Output row 0:    ████████████████  ← phase 0: bright
+  Output row 1:    ░░░░░░░░░░░░░░░░  ← phase 8: dark
+  Output row 2:    ████████████████
+  Output row 3:    ░░░░░░░░░░░░░░░░
+```
+
+Soft scanlines use gradual weight curves instead of hard 256/0 transitions.
+
+### Implications for Porting and Testing
+
+The polyphase filter creates specific verification challenges:
+
+| Challenge | Why It Matters | Test Strategy |
+|-----------|---------------|---------------|
+| Coefficient precision | 10-bit signed fixed-point math | Test max/min/alternating coefficients |
+| Phase accumulator | Fractional division across clock domains | Test non-integer scale ratios |
+| Negative coefficients | Signed arithmetic, potential overflow | Test bicubic/Lanczos modes specifically |
+| LUT addressing | Block RAM timing, coefficient reload | Test coefficient reload mid-frame |
+| Sum normalization | Brightness accuracy | Verify output levels match VHDL exactly |
+
+### Test Cases Specifically for Polyphase
+
+The test suite includes dedicated polyphase verification:
+
+```
+GROUP 9: POLYPHASE FILTER VARIANTS
+  [27] Polyphase Lanczos filter      ← negative lobes, sharpening
+  [28] Polyphase soft filter         ← smooth interpolation
+  [29] Polyphase flat (restored)     ← nearest-neighbor via polyphase path
+
+GROUP 12B: POLYPHASE COEFFICIENT EDGE CASES
+  [54] Polyphase max coefficients    ← all taps at +255
+  [55] Polyphase zero coefficients   ← all taps at 0
+  [56] Polyphase alternating coeffs  ← +max/-max alternation
+  [57] Polyphase asymmetric filter   ← unbalanced left/right weights
+  [58] Polyphase coeff reload        ← change coefficients mid-stream
+```
+
+These tests specifically exercise the signed arithmetic, overflow handling, and coefficient loading paths that are most likely to differ between VHDL and SystemVerilog implementations.
+
 ### Resource Utilization (Cyclone V)
 
 | Resource | Usage |
