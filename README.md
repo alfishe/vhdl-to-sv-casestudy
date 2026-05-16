@@ -565,6 +565,7 @@ This single initialization difference caused visible artifacts in bilinear inter
 ## References
 
 - [Test Suite Documentation](test/README.md) – Complete test strategy and targets
+- [VHDL Modifications](VHDL_CHANGES.md) – Changes made to original MiSTer source for simulation
 - [Coverage Analysis](test/COVERAGE.md) – Code coverage reports
 - [Formal Verification Setup](test/formal/README.md) – SymbiYosys config (contribution opportunity)
 - [MiSTer FPGA Project](https://github.com/MiSTer-devel/Main_MiSTer) – Platform using ASCAL
