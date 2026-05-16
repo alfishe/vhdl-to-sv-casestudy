@@ -445,11 +445,16 @@ The VHDL implementation is treated as the **golden reference**. The verification
 
 ```bash
 # macOS
-brew install verilator
-brew install --cask ghdl
+brew install verilator ghdl
 
 # Linux (Ubuntu/Debian)
-sudo apt install verilator ghdl
+sudo apt install verilator ghdl make g++
+
+# Windows (via WSL - recommended)
+# 1. Install WSL with Ubuntu:
+wsl --install -d Ubuntu
+# 2. Restart, then in WSL terminal:
+sudo apt update && sudo apt install verilator ghdl make g++
 ```
 
 ### Run Verification
