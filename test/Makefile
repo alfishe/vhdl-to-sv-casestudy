@@ -10,7 +10,6 @@ TOP_DIR := ..
 SRC_DIR := $(TOP_DIR)
 TB_DIR := tb
 VERILATOR_DIR := verilator
-SCRIPTS_DIR := scripts
 GOLDEN_DIR := golden
 BUILD_DIR := build
 
@@ -216,10 +215,6 @@ $(BUILD_DIR)/Vascal_cosim: $(SV_SRC) $(COSIM_TB)
 cosim-trace: dirs ghdl-ref $(BUILD_DIR)/Vascal_cosim
 	@echo "Running co-simulation with trace..."
 	cd $(BUILD_DIR) && ./Vascal_cosim --trace
-
-# Quick co-simulation using script (alternative method)
-cosim-script: dirs
-	$(SCRIPTS_DIR)/run_cosim.sh
 
 #------------------------------------------------------------------------------
 # Comprehensive Co-Simulation (All Features)

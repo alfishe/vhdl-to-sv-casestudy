@@ -56,21 +56,55 @@ Reference-based co-simulation solves these problems by running both implementati
                     └─────────────────────┘
 ```
 
-## Quick Start
+## Quick Start for Students
+
+**First time?** Run everything with one command:
 
 ```bash
-# Run full verification suite (94 tests + co-simulation)
-make test-full
-
-# Run comprehensive co-simulation only
-make cosim-comprehensive
-
-# Run unified tests (Verilator only, faster)
-make test
-
-# Show all options
-make help
+# Cross-platform scripts (no make knowledge required)
+./run_tests.sh          # macOS/Linux
+.\run_tests.ps1         # Windows (PowerShell)
 ```
+
+This runs 142 tests in ~3 minutes and reports PASS/FAIL. If everything passes, the SystemVerilog port is verified correct.
+
+### What Just Happened?
+
+The test suite:
+1. Built both VHDL (reference) and SystemVerilog (port) simulators
+2. Ran 94 comprehensive tests comparing outputs cycle-by-cycle
+3. Ran 48 additional standalone tests
+4. Verified pixel-perfect equivalence across all configurations
+
+### Going Deeper
+
+Once you're comfortable, use granular targets:
+
+```bash
+# Quick smoke test (~15s) - just SystemVerilog
+./run_tests.sh quick
+
+# Co-simulation only (~30s) - VHDL vs SV comparison  
+./run_tests.sh cosim
+
+# Or use make directly for full control
+make test-group GROUP=INTERPOLATION   # Run one test category
+make test-trace                        # Generate waveforms for debugging
+make coverage                          # Code coverage report
+make help                              # Show all options
+```
+
+### Test Categories at a Glance
+
+| Category | What it Tests |
+|----------|---------------|
+| INTERPOLATION | nearest, bilinear, bicubic, polyphase algorithms |
+| RESOLUTION | 1x-4x scaling, downscale, asymmetric |
+| FORMAT | 8/16/24/32-bit pixel formats |
+| STRESS | Memory contention, rapid mode changes |
+| EDGE_CASE | Minimum resolution, clock gating, odd dimensions |
+
+See [Test Categories](#test-categories) below for full list.
 
 ## Test Organization
 
@@ -82,7 +116,6 @@ make help
 | `verilator/` | ✅ Active | Co-simulation testbenches (94 tests) - **executed, passing** |
 | `tb/` | ✅ Active | HDL testbenches for GHDL/Verilator - **executed, passing** |
 | `golden/` | ✅ Active | Reference data with synthesis script - **working** |
-| `scripts/` | ⚠️ Legacy | Helper script, superseded by Makefile targets |
 | `formal/` | 📋 Setup only | SymbiYosys config - **not executed**, contribution opportunity |
 | `build/` | 🔧 Generated | Build artifacts, gitignored |
 
@@ -118,9 +151,6 @@ test/
 ├── formal/                  # 📋 Setup only - NOT EXECUTED
 │   ├── ascal_equiv.sby          # SymbiYosys equivalence config
 │   └── README.md                # Contribution guide
-│
-├── scripts/                 # ⚠️ Legacy helper
-│   └── run_cosim.sh             # Standalone co-sim script (use `make cosim` instead)
 │
 └── build/                   # 🔧 Generated (gitignored)
     ├── ascal_test             # Unified test executable
@@ -235,16 +265,50 @@ FAIL: Any pixel mismatch (R, G, or B channel)
 
 ### Installation
 
+**macOS** (Homebrew)
 ```bash
-# macOS
-brew install verilator
-brew install --cask ghdl
+brew install verilator ghdl make
+```
 
-# Ubuntu/Debian
-sudo apt install verilator ghdl
+**Ubuntu/Debian**
+```bash
+sudo apt update
+sudo apt install verilator ghdl ghdl-llvm make g++
+```
 
-# Arch Linux
-sudo pacman -S verilator ghdl
+**Fedora/RHEL**
+```bash
+sudo dnf install verilator ghdl make gcc-c++
+```
+
+**Arch Linux**
+```bash
+sudo pacman -S verilator ghdl make gcc
+```
+
+**Windows** (MSYS2 recommended)
+```powershell
+# 1. Install MSYS2 from https://www.msys2.org/
+
+# 2. Open MSYS2 UCRT64 terminal and run:
+pacman -Syu
+pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-ghdl make mingw-w64-ucrt-x86_64-gcc
+
+# 3. Add to PATH: C:\msys64\ucrt64\bin
+```
+
+**Windows** (WSL alternative)
+```powershell
+# Install WSL with Ubuntu, then follow Ubuntu instructions above
+wsl --install -d Ubuntu
+```
+
+### Verify Installation
+
+```bash
+verilator --version   # Should show >= 5.0
+ghdl --version        # Should show >= 2.0
+make --version        # Any version
 ```
 
 ### Optional Tools
