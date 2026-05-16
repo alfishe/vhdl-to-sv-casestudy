@@ -41,8 +41,8 @@ Reference-based co-simulation solves these problems by running both implementati
     │  - Sync signals │                               │  - Sync signals │
     │  - Memory ops   │                               │  - Memory ops   │
     └────────┬────────┘                               └────────┬────────┘
-             │                                                  │
-             └──────────────────┬───────────────────────────────┘
+             │                                                 │
+             └──────────────────┬──────────────────────────────┘
                                 ▼
                     ┌─────────────────────┐
                     │   Cycle-by-Cycle    │
@@ -74,37 +74,60 @@ make help
 
 ## Test Organization
 
+### Directory Status
+
+| Directory | Status | Description |
+|-----------|--------|-------------|
+| `src/` | ✅ Active | Unified test framework (48 tests) - **executed, passing** |
+| `verilator/` | ✅ Active | Co-simulation testbenches (94 tests) - **executed, passing** |
+| `tb/` | ✅ Active | HDL testbenches for GHDL/Verilator - **executed, passing** |
+| `golden/` | ✅ Active | Reference data with synthesis script - **working** |
+| `scripts/` | ⚠️ Legacy | Helper script, superseded by Makefile targets |
+| `formal/` | 📋 Setup only | SymbiYosys config - **not executed**, contribution opportunity |
+| `build/` | 🔧 Generated | Build artifacts, gitignored |
+
 ### Test Hierarchy
 
 ```
 test/
-├── Makefile                 # Build orchestration
+├── Makefile                 # Build orchestration (primary interface)
 ├── README.md                # This file
 │
-├── src/                     # Unified test framework
-│   └── ascal_test.cpp       # 48 standalone tests
+├── src/                     # ✅ Unified test framework
+│   └── ascal_test.cpp       # 48 standalone tests (52KB)
 │
-├── verilator/               # Co-simulation testbenches
-│   ├── comprehensive_cosim_tb.cpp  # 94-test full suite
-│   ├── cosim_tb.cpp               # Basic co-simulation
-│   ├── video_test.cpp             # Extended video testing
-│   └── video_io.h                 # FFmpeg integration
+├── verilator/               # ✅ Co-simulation testbenches
+│   ├── comprehensive_cosim_tb.cpp  # 94-test full suite (89KB)
+│   ├── cosim_tb.cpp               # Basic 23-test co-simulation (14KB)
+│   ├── video_test.cpp             # Extended video testing (17KB)
+│   └── video_io.h                 # FFmpeg video I/O integration (23KB)
 │
-├── tb/                      # HDL testbenches
-│   ├── ascal_ref_tb.vhd          # VHDL reference generator
-│   ├── ascal_comprehensive_tb.vhd # VHDL comprehensive
-│   └── ascal_tb.sv               # SV standalone
+├── tb/                      # ✅ HDL testbenches
+│   ├── ascal_ref_tb.vhd          # VHDL reference output generator
+│   ├── ascal_comprehensive_tb.vhd # VHDL comprehensive (57KB)
+│   ├── ascal_tb.vhd              # VHDL standalone testbench
+│   ├── ascal_tb.sv               # SV standalone testbench
+│   ├── ascal_tb_pkg.sv           # SV testbench package
+│   └── ascal_compare_tb.sv       # Mixed-language comparison (ModelSim)
 │
-├── golden/                  # Reference data management
-│   ├── synthesize.sh            # Lazy generation with caching
-│   └── benchmarks.json          # Performance baselines
+├── golden/                  # ✅ Reference data management
+│   ├── synthesize.sh            # Lazy generation with disk space checks
+│   ├── benchmarks.json          # Performance baselines (63 tests)
+│   └── .gitignore               # Excludes large VCD files
 │
-├── formal/                  # Formal verification setup
-│   ├── ascal_equiv.sby          # SymbiYosys config
-│   └── README.md
+├── formal/                  # 📋 Setup only - NOT EXECUTED
+│   ├── ascal_equiv.sby          # SymbiYosys equivalence config
+│   └── README.md                # Contribution guide
 │
-└── scripts/                 # Helper scripts
-    └── run_cosim.sh
+├── scripts/                 # ⚠️ Legacy helper
+│   └── run_cosim.sh             # Standalone co-sim script (use `make cosim` instead)
+│
+└── build/                   # 🔧 Generated (gitignored)
+    ├── ascal_test             # Unified test executable
+    ├── Vascal_comprehensive   # 94-test co-simulation
+    ├── Vascal_cosim           # Basic co-simulation
+    ├── video_test             # Extended video tests
+    └── *.vcd, *.log           # Simulation outputs
 ```
 
 ### Test Categories
