@@ -309,14 +309,17 @@ These tests specifically exercise the signed arithmetic, overflow handling, and 
 
 ### Executive Summary
 
-This repository contains ASCAL implemented in both **VHDL** (original) and **SystemVerilog** (port), along with comprehensive verification infrastructure proving bit-exact equivalence.
+This repository contains ASCAL implemented in both **VHDL** (original) and **SystemVerilog** (port), and a lockstep comparison of both in every clock.
 
 | Metric | Value |
 |--------|-------|
-| Test Cases | 142 |
-| Co-simulation Comparisons | 1.8M+ |
-| Pixel Mismatches | **0** |
-| Code Coverage | ~80% |
+| Lockstep runs, all outputs in every clock | 2447 |
+| Memory words compared | 105 million |
+| One-clock checks from random states | 6.3 million |
+| Differences | **0** |
+| Named tests on VHDL and port together | 151 |
+
+This is simulation, not a formal proof. See [test/lockstep](test/lockstep/README.md) for its limits.
 
 ### The Challenge
 
@@ -347,15 +350,16 @@ ascal/
 ├── README.md              # This document
 ├── .gitignore             # Repository ignore rules
 │
-├── ascal.vhd              # VHDL reference (original, 3057 lines)
+├── ascal.vhd              # VHDL reference (see VHDL_CHANGES.md)
 ├── ascal.sv               # SystemVerilog port (verified)
 │
 └── test/                  # Verification infrastructure
     ├── README.md          # Test strategy documentation
     ├── Makefile           # Build and test orchestration
     │
-    ├── src/               # Unified test framework (48 tests)
-    ├── verilator/         # Co-simulation testbenches (94 tests)
+    ├── src/               # Unified test framework (57 tests)
+    ├── lockstep/          # Clock by clock comparison of VHDL and SV
+    ├── verilator/         # Named co-simulation tests (94)
     ├── tb/                # HDL testbenches
     ├── golden/            # Reference data with synthesis
     └── formal/            # Formal verification setup (open for contribution)
@@ -425,7 +429,7 @@ The VHDL implementation is treated as the **golden reference**. The verification
 | Latency/Bandwidth | 9 | Performance profiling |
 | Multi-Clock | 3 | Clock domain crossing |
 
-**Total: 142 tests**
+These are the 57 tests of `make test` and the 94 tests of `make cosim`. All run on VHDL and port together, see [test/README.md](test/README.md). Nine of them also check the colours of the picture itself.
 
 ### Pass/Fail Criteria
 
@@ -433,9 +437,10 @@ The VHDL implementation is treated as the **golden reference**. The verification
 |--------|-------------|-----------|
 | Pixel data (R,G,B) | Exact match | 0 |
 | Display enable (DE) | Exact match | 0 |
-| Sync signals (HS,VS) | Match | ±1 cycle |
+| Sync signals (HS,VS) | Exact match | 0 |
+| Memory bus | Exact match | 0 |
 
-**Primary criterion**: Zero pixel mismatches across all test cases.
+**Primary criterion**: zero differences in the lockstep comparison.
 
 ---
 
@@ -462,29 +467,30 @@ sudo apt update && sudo apt install verilator ghdl make g++
 ```bash
 cd test
 
-# Complete verification (recommended)
-make test-full
-
-# Or run components separately:
-make test                    # Unified tests (48, fast)
-make cosim-comprehensive     # Co-simulation (94 tests)
+make test                    # 57 tests on VHDL and port together, 9 check the picture itself
+make cosim                   # 94 more tests on VHDL and port together
+make lockstep-quick          # VHDL against SV in every clock, short
+make lockstep                # The same, all runs and parameters
 ```
 
 ### Expected Output
 
 ```
-╔══════════════════════════════════════════════════════════════════╗
-║              COMPREHENSIVE CO-SIMULATION RESULTS                 ║
-╠══════════════════════════════════════════════════════════════════╣
-║  1. Nearest neighbor 320x240->640x480        ✓ PASS              ║
-║  ... (94 tests)                                                  ║
-╠══════════════════════════════════════════════════════════════════╣
-║ TOTAL:  94 passed,   0 failed                                    ║
-║ Comparisons: 1799950       Pixel mismatches: 0                   ║
-╚══════════════════════════════════════════════════════════════════╝
-
-✓ Co-simulation PASSED - Full equivalence verified!
+40/40 runs SUBS=3: settled 0 all 0 avalon 0 lltune 0 side 0 ...
+default FRAC=8 : ONESTEP 100000 trials, 479 registers, 498 compared: 0 loads differ, 0 steps differ
+...
+GATE PASSED
 ```
+
+### Use in a MiSTer Core
+
+Replace `ascal.vhd` with `ascal.sv` in `sys/sys.qip` (as `SYSTEMVERILOG_FILE`) and connect the port `format` in `sys/sys_top.v`:
+
+```verilog
+.format     (2'b01),   // 24 bit frame memory
+```
+
+The VHDL entity has this value as a default, and `sys_top.v` leaves the port open. An open SystemVerilog input reads 0, which selects 16 bit.
 
 ---
 
@@ -544,18 +550,18 @@ This single initialization difference caused visible artifacts in bilinear inter
 
 | Aspect | Status | Evidence |
 |--------|--------|----------|
-| Functional equivalence | ✓ Verified | 0 pixel mismatches in 1.8M comparisons |
-| All operating modes | ✓ Tested | 142 tests across 24 categories |
-| Edge cases | ✓ Covered | Fuzz testing, stress tests, boundary conditions |
-| Stability | ✓ Confirmed | 100+ frame endurance tests pass |
+| Functional equivalence | ✓ Tested | 0 differences in 2447 lockstep runs, all outputs in every clock |
+| Parameters | ✓ Tested | 21 sets of parameters, one-clock checks from random states |
+| Edge cases | ✓ Tested | Slow memory, resets, irregular clock enables, large pictures |
+| Formal proof | Not done | |
 
 ### Lessons Learned
 
 1. **Reference-based verification is essential** – Unit tests alone miss subtle behavioral differences
 2. **Initialization matters** – VHDL `'U'` vs SV `1'b0` caused the most significant bug
-3. **Cycle-accurate comparison catches everything** – No behavioral difference escapes
+3. **Compare every output in every clock** – with one common stimulus for both versions
 4. **Automate golden data management** – Large files need synthesis scripts, not storage
-5. **Test infrastructure is worth the investment** – 142 tests provide confidence for future changes
+5. **Check the checker** – earlier test benches here printed PASS with 1.5 million mismatches. Insert a deliberate error and see the test fail
 
 ### Recommendations for Similar Projects
 

@@ -66,15 +66,15 @@ Reference-based co-simulation solves these problems by running both implementati
 .\run_tests.ps1         # Windows (PowerShell)
 ```
 
-This runs 142 tests in ~3 minutes and reports PASS/FAIL. If everything passes, the SystemVerilog port is verified correct.
+This runs 151 named tests and a short lockstep comparison, and reports PASS/FAIL.
 
 ### What Just Happened?
 
 The test suite:
-1. Built both VHDL (reference) and SystemVerilog (port) simulators
-2. Ran 94 comprehensive tests comparing outputs cycle-by-cycle
-3. Ran 48 additional standalone tests
-4. Verified pixel-perfect equivalence across all configurations
+1. Put VHDL and SystemVerilog into one simulation with the same inputs (`tb/ascal_pair.sv`)
+2. Ran 57 + 94 named tests and compared every output in every clock
+3. Checked the colours of the picture itself in 9 of them
+4. Ran a short [lockstep](lockstep/README.md) comparison with random modes and timings
 
 ### Going Deeper
 
@@ -84,8 +84,8 @@ Once you're comfortable, use granular targets:
 # Quick smoke test (~15s) - just SystemVerilog
 ./run_tests.sh quick
 
-# Co-simulation only (~30s) - VHDL vs SV comparison  
-./run_tests.sh cosim
+# All lockstep runs - VHDL vs SV comparison
+./run_tests.sh lockstep
 
 # Or use make directly for full control
 make test-group GROUP=INTERPOLATION   # Run one test category
@@ -112,8 +112,9 @@ See [Test Categories](#test-categories) below for full list.
 
 | Directory | Status | Description |
 |-----------|--------|-------------|
-| `src/` | ✅ Active | Unified test framework (48 tests) - **executed, passing** |
-| `verilator/` | ✅ Active | Co-simulation testbenches (94 tests) - **executed, passing** |
+| `src/` | ✅ Active | Unified test framework (57 tests) - **executed, passing** |
+| `lockstep/` | ✅ Active | VHDL against SV in every clock - **executed, passing** |
+| `verilator/` | ✅ Active | Co-simulation (94 tests) - **executed, passing** |
 | `tb/` | ✅ Active | HDL testbenches for GHDL/Verilator - **executed, passing** |
 | `golden/` | ✅ Active | Reference data with synthesis script - **working** |
 | `formal/` | 📋 Setup only | SymbiYosys config - **not executed**, contribution opportunity |
@@ -127,17 +128,18 @@ test/
 ├── README.md                # This file
 │
 ├── src/                     # ✅ Unified test framework
-│   └── ascal_test.cpp       # 48 standalone tests (52KB)
+│   └── ascal_test.cpp       # 57 tests
 │
-├── verilator/               # ✅ Co-simulation testbenches
+├── lockstep/                # ✅ VHDL against SV in every clock
+│
+├── verilator/               # ✅ Co-simulation on tb/ascal_pair.sv
 │   ├── comprehensive_cosim_tb.cpp  # 94-test full suite (89KB)
-│   ├── cosim_tb.cpp               # Basic 23-test co-simulation (14KB)
+│   ├── avalon_memory.h            # Memory model of both test programs
 │   ├── video_test.cpp             # Extended video testing (17KB)
 │   └── video_io.h                 # FFmpeg video I/O integration (23KB)
 │
 ├── tb/                      # ✅ HDL testbenches
-│   ├── ascal_ref_tb.vhd          # VHDL reference output generator
-│   ├── ascal_comprehensive_tb.vhd # VHDL comprehensive (57KB)
+│   ├── ascal_pair.sv             # VHDL and SV side by side
 │   ├── ascal_tb.vhd              # VHDL standalone testbench
 │   ├── ascal_tb.sv               # SV standalone testbench
 │   ├── ascal_tb_pkg.sv           # SV testbench package
@@ -195,24 +197,22 @@ FAIL: Any pixel mismatch (R, G, or B channel)
 |--------|-----------|-------|
 | `o_r`, `o_g`, `o_b` | **0** (exact) | Pixel data must match exactly |
 | `o_de` | **0** (exact) | Display enable timing critical |
-| `o_hs`, `o_vs` | ±1 cycle | Sync timing may have testbench jitter |
-| `avl_*` | Behavioral | Memory interface functionally equivalent |
+| `o_hs`, `o_vs` | **0** (exact) | |
+| `avl_*` | **0** (exact) | Compared in every clock with a request |
 
-### Result Interpretation
+### What Was Wrong with the Earlier Test Benches
 
-```
-╔══════════════════════════════════════════════════════════════════╗
-║              COMPREHENSIVE CO-SIMULATION RESULTS                 ║
-╠══════════════════════════════════════════════════════════════════╣
-║ TOTAL:  94 passed,   0 failed                                    ║
-║ Comparisons: 1799950       Pixel mismatches: 0                  ║  ← CRITICAL
-╚══════════════════════════════════════════════════════════════════╝
+Until December 2026 the tests printed PASS and proved nothing. Fixed:
 
-✓ Co-simulation PASSED - Full equivalence verified!
-```
+| Fault | Effect |
+|---|---|
+| VHDL and port ran in separate simulations with their own test benches, compared through log files | different inputs, `cosim` counted 1,546,421 mismatches in 1,799,950 clocks |
+| Only colours were judged, and only where both versions showed a picture | PASS with these mismatches |
+| `cosim-comprehensive` compared no pixel in its 94 tests | PASS |
+| The memory model took word addresses for byte addresses, ignored burst writes, lost the second read request and lost count after a reset inside a burst | the picture was noise |
+| Tests waited for input frames only, and loaded 1/16 of the filter coefficients | some pictures were black |
 
-- **Pixel mismatches: 0** = Port is correct
-- **Pixel mismatches: N** = Port has bugs, investigate
+With the corrected benches a fault of `ascal` itself was found, see [VHDL_CHANGES.md](../VHDL_CHANGES.md).
 
 ## Test Targets Reference
 
@@ -220,10 +220,11 @@ FAIL: Any pixel mismatch (R, G, or B channel)
 
 | Target | Tests | Time | Description |
 |--------|-------|------|-------------|
-| `make test-full` | 142 | ~3 min | Complete suite: unified + co-sim + golden |
-| `make cosim-comprehensive` | 94 | ~30s | Full VHDL/SV comparison |
-| `make test` | 48 | ~15s | Unified tests (SV only) |
-| `make cosim` | 23 | ~20s | Basic co-simulation |
+| `make lockstep` | 2447 runs | long | Full VHDL/SV comparison |
+| `make lockstep-quick` | 40 runs | ~1 min | Short VHDL/SV comparison |
+| `make test-full` | | | `test` + `cosim` + `lockstep-quick` |
+| `make test` | 57 | ~3 min | Unified tests on VHDL and SV together |
+| `make cosim` | 94 | ~5 min | Named tests on VHDL and SV together |
 
 ### Development Targets
 
@@ -388,16 +389,6 @@ make cosim-comprehensive
 1. Define group in `src/ascal_test.cpp`
 2. Add to Makefile `test-group` target
 3. Document in this README
-
-## Performance Benchmarks
-
-Typical execution times (M1 Mac):
-
-| Test Suite | Cycles | Time | Speed |
-|------------|--------|------|-------|
-| Unified (48 tests) | 45M | 15s | 3.0 MHz |
-| Comprehensive (94 tests) | 63M | 21s | 3.0 MHz |
-| Full (142 tests + co-sim) | 68M | 180s | 0.4 MHz |
 
 ## See Also
 

@@ -1,145 +1,37 @@
-# VHDL Modifications from Original MiSTer Source
+# VHDL Modifications from the MiSTer Source
 
-This document tracks all modifications made to `ascal.vhd` from the original MiSTer source for simulation compatibility and bug fixes discovered during the porting process.
+`ascal.vhd` is `sys/ascal.vhd` of [Template_MiSTer](https://github.com/MiSTer-devel/Template_MiSTer) (commit d6324f2) with two pull requests, both open on 2026-12-28, and a few changes for simulation.
 
-**Original source:** https://github.com/MiSTer-devel/Template_MiSTer/master/sys/ascal.vhd
+## Pull Requests
 
-## Summary of Changes
+| Pull request | Content |
+|---|---|
+| [130](https://github.com/MiSTer-devel/Template_MiSTer/pull/130) | Shorter timing paths. The picture is the same and comes three HDMI clocks later |
+| [131](https://github.com/MiSTer-devel/Template_MiSTer/pull/131) | No flicker at small HDMI modes with a wide frame buffer or interlaced input |
 
-| Category | Count | Impact |
-|----------|-------|--------|
-| Reset initialization | 2 blocks | Simulation determinism |
-| Underflow protection | 2 | Edge case correctness |
-| Address calculation | 3 | Synthesis compatibility |
-| Source attribution | 1 | Documentation |
-| Whitespace | ~50 lines | Cosmetic (indentation drift) |
+## Fault Fixed Here
 
-**Note:** Some lines have minor indentation changes from the original. These do not affect functionality.
+**16 bit frame memory (`format` = 00) lost every second line** at some widths, for example 264 and 320: a multiple of 8 that does not fill the last burst. The fault is in the MiSTer file, too. MiSTer does not meet it, because `sys_top.v` always uses 24 bit.
 
-## Detailed Changes
+The burst counter `i_hbcpt` was cleared 16 clocks after the end of a line. The last words of a 16 bit line are pushed a little later and counted afterwards, so the next line seemed to be written already. The counter is now also cleared when the end of the line has been written. The memory accesses of a settled 24 bit picture are unchanged.
 
-### 1. Cross-Domain Signal Reset Initialization
+## Changes for Simulation
 
-**Location:** Lines 1695-1700 (avl_clk domain reset)
+GHDL stops when a number leaves its range. Hardware wraps around instead. These lines now say explicitly what the hardware does, so the circuit does not change:
 
-**Problem:** Synchronization registers for clock domain crossing were not initialized on reset, causing undefined behavior in simulation (X propagation).
+| Signal | Change |
+|---|---|
+| `o_pshift` | `(o_off(0)+15) MOD 16` and `(o_pshift+15) MOD 16` instead of `-1` |
+| `o_readlev`, `o_copylev` | range 0 to 3, `MOD 4` |
+| `avl_address` | `shift_right` and `resize` instead of slices, which leave the vector with `N_AW` = 32 |
 
-**Fix:** Added explicit reset for cross-domain sync registers:
-```vhdl
--- Added to avl_clk reset block:
-avl_write_sync<='0';
-avl_write_sync2<='0';
-avl_read_sync<='0';
-avl_read_sync2<='0';
-avl_o_vs_sync<='0';
-avl_o_vs<='0';
-```
+They were compared with the port, which wraps in the same way: no difference in 60 lockstep runs and in one-clock checks with 5 sets of parameters.
 
-**Why it matters:** In synthesis, registers default to 0 on power-up (for most FPGAs). In simulation without explicit reset, these signals are 'U' (undefined), which propagates through the design causing false mismatches during verification.
+## Differences from the Earlier Version
 
----
+The earlier `ascal.vhd` of this repository had other changes, which are gone:
 
-### 2. Output Clock Domain Reset Initialization
-
-**Location:** Lines 1898-1908 (o_clk domain reset)
-
-**Problem:** Similar to above - pipeline registers in output clock domain were uninitialized.
-
-**Fix:** Added explicit reset:
-```vhdl
--- Added to o_clk reset block:
-o_readack_sync<='0';
-o_readack_sync2<='0';
-o_readdataack_sync<='0';
-o_readdataack_sync2<='0';
-o_fload<=0;
-o_hsv<=(OTHERS =>'0');
-o_vsv<=(OTHERS =>'0');
-o_dev<=(OTHERS =>'0');
-o_pev<=(OTHERS =>'1');
-o_end<=(OTHERS =>'0');
-```
-
----
-
-### 3. Address Calculation Simplification
-
-**Location:** Lines 1765-1768, 1771-1772, 1793
-
-**Problem:** Original address calculation used bit slicing that some synthesis tools interpret differently:
-```vhdl
--- Original:
-avl_address<=std_logic_vector(
-    avl_wadrs(N_AW+NB_LA-1 DOWNTO NB_LA) +
-    avl_i_offset0(N_AW+NB_LA-1 DOWNTO NB_LA));
-```
-
-**Fix:** Use explicit shift_right for clearer semantics:
-```vhdl
--- Fixed:
-avl_address<=std_logic_vector(
-    shift_right(avl_wadrs + avl_i_offset0, NB_LA)(N_AW-1 DOWNTO 0));
-```
-
-**Why it matters:** The original code adds sliced portions of two addresses, then assigns to a smaller vector. The fixed version adds full addresses first, then shifts and slices - mathematically equivalent but unambiguous to all tools.
-
----
-
-### 4. Underflow Protection for Pixel Shift
-
-**Location:** Lines 2229-2233
-
-**Problem:** `o_pshift` could underflow when `o_off(0)` is 0:
-```vhdl
--- Original (can underflow):
-o_pshift<=o_off(0) -1;
-```
-
-**Fix:** Guard against underflow:
-```vhdl
--- Fixed:
-IF o_off(0) > 0 THEN
-    o_pshift<=o_off(0) -1;
-ELSE
-    o_pshift<=0;
-END IF;
-```
-
-**Why it matters:** This edge case occurs with certain input/output resolution combinations. In hardware, underflow wraps to a large positive value causing visual artifacts. This fix was discovered through fuzz testing during the port verification.
-
----
-
-### 5. Underflow Protection for Horizontal Size
-
-**Location:** Lines 2235-2240
-
-**Problem:** `o_ihsizem` could underflow with very small input sizes:
-```vhdl
--- Original (can underflow):
-o_ihsizem<=o_ihsize + o_off(0) - 2;
-```
-
-**Fix:** Guard against underflow:
-```vhdl
--- Fixed:
-IF o_ihsize + o_off(0) >= 2 THEN
-    o_ihsizem<=o_ihsize + o_off(0) - 2;
-ELSE
-    o_ihsizem<=0;
-END IF;
-```
-
-**Why it matters:** Triggered by minimum resolution test cases (32x32 and smaller). Without this fix, the scaler produces incorrect output for very small input frames.
-
----
-
-## Verification
-
-All changes were verified through:
-- **Co-simulation:** GHDL (modified VHDL) vs Verilator (SystemVerilog port) - 0 pixel mismatches
-- **Fuzz testing:** Random parameter combinations including edge cases
-- **Stress testing:** Rapid mode changes, minimum resolutions, memory contention
-
-## Contributing Back
-
-These fixes improve simulation determinism and handle edge cases. Consider upstreaming to the MiSTer project if they prove valuable in hardware testing.
+- `o_pshift` and `o_ihsizem` were held at 0 instead of wrapping. The hardware does not do that.
+- The address was added first and shifted afterwards. That differs from the original if the low address bits are not 0.
+- Extra reset values for synchronisation registers. The lockstep comparison does not need them.
+- It was based on an older MiSTer version without the reset of the read state at VSync.

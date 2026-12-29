@@ -1,6 +1,6 @@
 #!/bin/bash
 # ASCAL Test Suite Runner
-# Usage: ./run_tests.sh [full|quick|cosim]
+# Usage: ./run_tests.sh [full|quick|lockstep|cosim]
 
 set -e
 cd "$(dirname "$0")"
@@ -44,6 +44,7 @@ check_prereqs
 case "${1:-full}" in
     full)   make test-full ;;
     quick)  make test ;;
+    lockstep) make lockstep ;;
     cosim)  make cosim-comprehensive ;;
-    *)      echo "Usage: $0 [full|quick|cosim]"; exit 1 ;;
+    *)      echo "Usage: $0 [full|quick|lockstep|cosim]"; exit 1 ;;
 esac

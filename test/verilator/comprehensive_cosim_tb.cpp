@@ -1,5 +1,6 @@
 // comprehensive_cosim_tb.cpp - Comprehensive co-simulation testbench
-// Matches ascal_comprehensive_tb.vhd exactly for cycle-accurate comparison
+// Built with ASCAL_PAIR the design is ascal_pair.sv : VHDL and port with the same inputs, all outputs compared after every clock edge.
+// Without it the port runs alone and nothing is compared.
 //
 // Test Coverage:
 // 1. All interpolation modes (Nearest, Bilinear, Sharp Bilinear, Bicubic)
@@ -13,6 +14,7 @@
 #include <verilated_cov.h>
 #endif
 #include "Vascal.h"
+#include "avalon_memory.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -28,7 +30,13 @@
 #include <sstream>
 
 vluint64_t sim_time = 0;
-const int CLK_PERIOD = 10;  // Must match VHDL
+const int CLK_PERIOD = 10;
+
+#ifdef ASCAL_PAIR
+const bool HAS_REFERENCE = true;
+#else
+const bool HAS_REFERENCE = false;
+#endif
 
 // Test patterns
 enum PatternType {
@@ -70,13 +78,21 @@ struct Stats {
     uint64_t mismatches = 0;
     uint64_t pixel_mm = 0;
     uint64_t sync_mm = 0;
-    uint64_t ctrl_mm = 0;
+    uint64_t pixels = 0;          // clocks with a picture
+    uint64_t coloured = 0;        // of these with a colour that is not black
+    uint64_t test_start_coloured = 0;
+    bool black_expected = false;  // the picture of this test is black
+    int tests_uncompared = 0;
     std::vector<TestResult> test_results;
     int tests_passed = 0;
     int tests_failed = 0;
     std::chrono::steady_clock::time_point test_start_time;
     std::chrono::steady_clock::time_point suite_start_time;
     uint64_t test_start_cycles = 0;
+
+    void print_verdict() { printf("%s\n", test_results.back().passed ? "PASS" : "FAIL"); }
+
+    bool verified() const { return total > 0 && mismatches == 0 && tests_failed == 0 && tests_uncompared == 0; }
 
     void start_suite() {
         suite_start_time = std::chrono::steady_clock::now();
@@ -94,8 +110,10 @@ struct Stats {
             t.elapsed_ms = std::chrono::duration<double, std::milli>(now - test_start_time).count();
             t.cycles = total_cycles - test_start_cycles;
             test_start_cycles = total_cycles;
-            t.passed = (t.pixel_mm == 0);  // Pass if no pixel mismatches
+            t.passed = t.pixel_mm == 0 && t.sync_mm == 0;
             if (t.passed) tests_passed++; else tests_failed++;
+            if (coloured == test_start_coloured && !black_expected) { tests_uncompared++; printf("(no picture) "); }
+            test_start_coloured = coloured;
         }
     }
 
@@ -127,22 +145,25 @@ struct Stats {
         for (const auto& t : test_results) {
             printf("║ %2d. %-40s %s          ║\n",
                    t.id, t.name.c_str(), t.passed ? "✓ PASS" : "✗ FAIL");
-            if (!t.passed || t.pixel_mm > 0) {
-                printf("║     Pixel mismatches: %-10llu                             ║\n", t.pixel_mm);
+            if (!t.passed) {
+                printf("║     Mismatches: colour %-10llu other outputs %-10llu     ║\n", t.pixel_mm, t.sync_mm);
             }
         }
 
         printf("╠══════════════════════════════════════════════════════════════════╣\n");
         printf("║ TOTAL: %3d passed, %3d failed                                    ║\n",
                tests_passed, tests_failed);
-        printf("║ Comparisons: %-12llu  Pixel mismatches: %-12llu       ║\n", total, pixel_mm);
+        printf("║ Comparisons: %-12llu  Mismatches: %-12llu             ║\n", total, mismatches);
         printf("╚══════════════════════════════════════════════════════════════════╝\n");
 
-        if (tests_failed == 0 && pixel_mm == 0)
-            printf("\n✓ Co-simulation PASSED - Full equivalence verified!\n");
+        printf("Clocks with a picture: %llu, not black: %llu, tests without a picture: %d\n", (unsigned long long)pixels, (unsigned long long)coloured, tests_uncompared);
+        if (!HAS_REFERENCE)
+            printf("\nNOT COMPARED - built without the VHDL reference\n");
+        else if (verified())
+            printf("\n✓ Co-simulation PASSED - all outputs equal in every clock\n");
         else
-            printf("\n✗ Co-simulation FAILED - %d tests failed, %llu pixel mismatches\n",
-                   tests_failed, pixel_mm);
+            printf("\n✗ Co-simulation FAILED - %d tests failed, %d without a picture, %llu mismatches\n",
+                   tests_failed, tests_uncompared, mismatches);
 
         // Performance benchmarks
         printf("\n=== Performance Benchmarks ===\n");
@@ -263,13 +284,15 @@ public:
     Stats stats;
 
     // Memory
-    std::map<uint32_t, uint8_t> memory;
+    AvalonMemory memory;
 
     // State
     bool clk;
     int test_phase;
     int cycle_count;
     int frame_count;
+    int output_frames = 0;
+    bool previous_vs = false;
 
     // Input timing
     Timing in_timing;
@@ -277,19 +300,7 @@ public:
     PatternType pattern;
     int i_hcnt, i_vcnt;
 
-    // Memory model
-    int mem_read_pending;
-    uint32_t mem_read_addr;
-    int mem_burst_counter;
 
-    // VHDL reference log
-    FILE* vhdl_log;
-    bool comparing;
-
-    // Output DE tracking for first-frame grace period
-    bool output_de_seen;
-    int output_line_count;
-    int first_frame_grace_lines;  // Skip comparison for first N lines after DE starts
 
     // Memory stress testing
     bool mem_stress_enabled;
@@ -366,14 +377,6 @@ public:
         out_timing = TIMING_640x480;
         pattern = PAT_COLORBARS;
         i_hcnt = i_vcnt = 0;
-        mem_read_pending = 0;
-        mem_read_addr = 0;
-        mem_burst_counter = 0;
-        vhdl_log = nullptr;
-        comparing = false;
-        output_de_seen = false;
-        output_line_count = 0;
-        first_frame_grace_lines = 0;
         mem_stress_enabled = false;
         mem_stress_probability = 0;
         mem_stress_max_delay = 0;
@@ -809,7 +812,6 @@ public:
 
     ~ComprehensiveTest() {
         if (trace) { trace->close(); delete trace; }
-        if (vhdl_log) fclose(vhdl_log);
 #if VM_COVERAGE
         VerilatedCov::write("coverage.dat");
 #endif
@@ -821,17 +823,6 @@ public:
         trace = new VerilatedVcdC;
         dut->trace(trace, 99);
         trace->open(fn);
-    }
-
-    bool load_vhdl_log(const char* fn) {
-        vhdl_log = fopen(fn, "r");
-        if (!vhdl_log) {
-            printf("Warning: Cannot open VHDL log: %s\n", fn);
-            printf("Run GHDL simulation first to generate reference.\n");
-            return false;
-        }
-        comparing = true;
-        return true;
     }
 
     // VlWide helpers
@@ -950,10 +941,17 @@ public:
 
         if (trace) trace->dump(sim_time);
 
+        compare_with_vhdl();
+
         if (clk && dut->reset_na) {
+            if (dut->o_vs && !previous_vs) output_frames++;
+            previous_vs = dut->o_vs;
+            if (dut->o_de) {
+                stats.pixels++;
+                if (dut->o_r || dut->o_g || dut->o_b) stats.coloured++;
+            }
             generate_input();
             process_avalon();
-            if (comparing) compare_with_vhdl();
             track_latency();
             track_fifo();
             track_timing();
@@ -1048,104 +1046,35 @@ public:
             dut->avl_waitrequest = 1;
         }
 
-        // Writes
         if (dut->avl_write && !dut->avl_waitrequest) {
-            for (int i = 0; i < 16; i++) {
-                if (dut->avl_byteenable & (1 << i)) {
-                    memory[(dut->avl_address + i) % 65536] = get_wide_byte(dut->avl_writedata, i);
-                }
-            }
             ddr_last_was_write = true;
             ddr_turnaround_counter = ddr_rw_turnaround;
         }
+        if (dut->avl_read && !dut->avl_waitrequest) ddr_last_was_write = false;
 
-        // Reads - process pending read data
-        if (mem_read_pending > 0) {
-            mem_read_pending--;
-            if (mem_read_pending == 0) {
-                clear_wide(dut->avl_readdata);
-                for (int i = 0; i < 16; i++) {
-                    auto it = memory.find((mem_read_addr + i) % 65536);
-                    set_wide_byte(dut->avl_readdata, i, it != memory.end() ? it->second : 0);
-                }
-                dut->avl_readdatavalid = 1;
-                mem_read_addr = (mem_read_addr + 16) % 65536;
-                if (mem_burst_counter > 1) {
-                    mem_burst_counter--;
-                    mem_read_pending = ddr_burst_gap;  // Use configurable burst gap
-                }
-            }
-        }
-
-        // Start new read request
-        if (dut->avl_read && !dut->avl_waitrequest && mem_burst_counter == 0) {
-            mem_read_addr = dut->avl_address % 65536;
-            mem_burst_counter = dut->avl_burstcount;
-            mem_read_pending = ddr_cas_latency;  // Use configurable CAS latency
-            ddr_last_was_write = false;
-        }
+        memory.clock(dut, ddr_cas_latency, ddr_burst_gap);
     }
 
+    // After every clock edge of any clock
     void compare_with_vhdl() {
-        static bool prev_de = false;
-        int vhdl_phase, vhdl_cycle;
-        int vhdl_r, vhdl_g, vhdl_b;
-        int vhdl_hs, vhdl_vs, vhdl_de, vhdl_vbl, vhdl_brd;
-        int vhdl_avl_w, vhdl_avl_r;
-
-        // Read VHDL log line
-        if (fscanf(vhdl_log, "%d %d %d %d %d %d %d %d %d %d %d %d",
-                   &vhdl_phase, &vhdl_cycle, &vhdl_r, &vhdl_g, &vhdl_b,
-                   &vhdl_hs, &vhdl_vs, &vhdl_de, &vhdl_vbl, &vhdl_brd,
-                   &vhdl_avl_w, &vhdl_avl_r) != 12) {
-            return;  // EOF
-        }
-
-        // Track output lines for first-frame grace period
-        bool de_now = dut->o_de != 0;
-        if (de_now && !prev_de) {
-            output_line_count++;  // Rising edge of DE = new line
-        }
-        prev_de = de_now;
-
-        // Skip comparison if phases don't match (tests running at different points)
-        if (vhdl_phase != test_phase) {
-            return;
-        }
-
+#ifdef ASCAL_PAIR
         stats.record_comparison();
-        bool mm = false;
-
-        // Compare pixels when BOTH have DE active
-        if (dut->o_de && vhdl_de) {
-            // Skip first-frame grace period (startup pipeline fill)
-            // First frame has out_timing.vres lines, skip until we've seen that many
-            if (first_frame_grace_lines > 0 && output_line_count <= first_frame_grace_lines) {
-                return;  // In grace period, don't compare
-            }
-
-            if (dut->o_r != vhdl_r || dut->o_g != vhdl_g || dut->o_b != vhdl_b) {
-                stats.record_pixel_mismatch();
-                mm = true;
-                if (stats.pixel_mm <= 10) {
-                    printf("  [SV cycle %d, VHDL cycle %d, phase %d, line %d] PIXEL: SV(%02x,%02x,%02x) VHDL(%02x,%02x,%02x) mode=%d\n",
-                           cycle_count, vhdl_cycle, test_phase, output_line_count,
-                           dut->o_r, dut->o_g, dut->o_b,
-                           vhdl_r, vhdl_g, vhdl_b, dut->mode);
-                }
-                if (stats.pixel_mm == 1) {
-                    printf("    First mismatch debug: SV_de=%d VHDL_de=%d frame=%d\n",
-                           dut->o_de, vhdl_de, frame_count);
-                }
-            }
+        if (dut->o_diff) {
+            if (dut->o_diff & 1) stats.record_pixel_mismatch();
+            if (dut->o_diff & ~1) stats.record_sync_mismatch();
+            if (stats.mismatches++ < 10)
+                printf("  [cycle %d, phase %d] differs: %s%s%s%s%s\n", cycle_count, test_phase,
+                       dut->o_diff & 1 ? "colour " : "", dut->o_diff & 2 ? "sync " : "", dut->o_diff & 4 ? "blank " : "",
+                       dut->o_diff & 8 ? "memory-bus " : "", dut->o_diff & 16 ? "other" : "");
         }
-
-        if (mm) stats.mismatches++;
+#endif
     }
 
+    // n input frames, and enough output frames to show the picture
     void wait_frames(int n) {
-        int start = frame_count;
-        while (frame_count < start + n) tick();
+        const int OUTPUT_FRAMES = 3;
+        int start = frame_count, start_output = output_frames;
+        while (frame_count < start + n || output_frames < start_output + OUTPUT_FRAMES) tick();
     }
 
     void run_test(int phase, const char* name, uint8_t mode_val,
@@ -1157,7 +1086,7 @@ public:
         stats.start_test(phase, name);
 
         test_phase = phase;
-        do_reset();  // Match VHDL do_reset timing exactly
+        do_reset();
         dut->mode = mode_val;
         in_timing = in_t;
         set_output_timing(out_t);
@@ -1167,12 +1096,7 @@ public:
 
         stats.end_test(cycle_count);
 
-        auto& result = stats.test_results.back();
-        if (result.passed) {
-            printf("PASS\n");
-        } else {
-            printf("FAIL (%llu pixel mismatches)\n", result.pixel_mm);
-        }
+        stats.print_verdict();
     }
 
     Timing make_timing(int h, int v) {
@@ -1183,41 +1107,39 @@ public:
         return {h, v, h+80, v+22, h+8, h+56, v+5, v+7, 0, h-1, 0, v-1};
     }
 
-    // Match VHDL timing exactly: do_reset does 200ns reset (20 cycles) + 100ns post (10 cycles)
     void do_reset() {
         dut->reset_na = 0;
         dut->run = 0;
         frame_count = 0;
         i_hcnt = i_vcnt = 0;
-        output_de_seen = false;
-        output_line_count = 0;
+        memory.restart();
+        dut->avl_readdatavalid = 0;
         for (int i = 0; i < 40; i++) tick();  // 200ns = 20 cycles = 40 half-cycles
         dut->reset_na = 1;
         for (int i = 0; i < 20; i++) tick();  // 100ns = 10 cycles = 20 half-cycles
         dut->run = 1;
     }
 
-    // Match VHDL: 500ns reset (50 cycles) + 200ns post-reset (20 cycles)
     void initial_reset() {
         dut->reset_na = 0;
         dut->run = 0;
-        i_hcnt = i_vcnt = 0;  // VHDL resets counters when reset_na='0'
+        i_hcnt = i_vcnt = 0;
         frame_count = 0;
         for (int i = 0; i < 100; i++) tick();  // 500ns = 50 cycles = 100 half-cycles
         dut->reset_na = 1;
         for (int i = 0; i < 40; i++) tick();   // 200ns = 20 cycles = 40 half-cycles
     }
 
-    // Match VHDL: 16 iterations (1 cycle each) + 10 cycles post
     void init_polyphase() {
         load_polyphase_flat(128);  // Default flat filter
     }
 
-    // Load flat polyphase filter (all same value)
-    void load_polyphase_flat(int value) {
-        for (int i = 0; i < (1 << 4); i++) {
+    // Writes the whole coefficient memory (FRAC = 4: 256 addresses); value(i) gives the 10 bit coefficient of address i
+    template <class F> void load_polyphase(F value) {
+        const int COEFFICIENTS = 1 << (4 + 4);
+        for (int i = 0; i < COEFFICIENTS; i++) {
             dut->poly_a = i;
-            dut->poly_dw = value & 0x3FF;
+            dut->poly_dw = value(i) & 0x3FF;
             dut->poly_wr = 1;
             tick(); tick();
         }
@@ -1225,84 +1147,23 @@ public:
         for (int i = 0; i < 20; i++) tick();
     }
 
-    // Load Lanczos-like polyphase filter (sharper)
+    void load_polyphase_flat(int value) { load_polyphase([=](int) { return value; }); }
+
+    // Sharper: negative weights beside the centre
     void load_polyphase_lanczos() {
-        // Lanczos2 approximation: peaks at center, negative lobes
-        int coeffs[16] = {-16, -8, 16, 64, 128, 192, 240, 255,
-                          255, 240, 192, 128, 64, 16, -8, -16};
-        for (int i = 0; i < 16; i++) {
-            dut->poly_a = i;
-            dut->poly_dw = (coeffs[i] < 0 ? 0 : coeffs[i]) & 0x3FF;
-            dut->poly_wr = 1;
-            tick(); tick();
-        }
-        dut->poly_wr = 0;
-        for (int i = 0; i < 20; i++) tick();
+        static const int COEFFS[4] = {-32, 160, 160, -32};
+        load_polyphase([](int i) { return COEFFS[i % 4]; });
     }
 
-    // Load soft/blurry polyphase filter
     void load_polyphase_soft() {
-        // Gaussian-like: very smooth, no overshoot
-        int coeffs[16] = {32, 48, 64, 96, 128, 160, 192, 224,
-                          224, 192, 160, 128, 96, 64, 48, 32};
-        for (int i = 0; i < 16; i++) {
-            dut->poly_a = i;
-            dut->poly_dw = coeffs[i] & 0x3FF;
-            dut->poly_wr = 1;
-            tick(); tick();
-        }
-        dut->poly_wr = 0;
-        for (int i = 0; i < 20; i++) tick();
+        static const int COEFFS[4] = {48, 80, 80, 48};
+        load_polyphase([](int i) { return COEFFS[i % 4]; });
     }
 
-    // Load polyphase filter with maximum coefficients (0x3FF = 1023)
-    void load_polyphase_max() {
-        for (int i = 0; i < 16; i++) {
-            dut->poly_a = i;
-            dut->poly_dw = 0x3FF;  // Maximum 10-bit value
-            dut->poly_wr = 1;
-            tick(); tick();
-        }
-        dut->poly_wr = 0;
-        for (int i = 0; i < 20; i++) tick();
-    }
-
-    // Load polyphase filter with zero coefficients
-    void load_polyphase_zero() {
-        for (int i = 0; i < 16; i++) {
-            dut->poly_a = i;
-            dut->poly_dw = 0;
-            dut->poly_wr = 1;
-            tick(); tick();
-        }
-        dut->poly_wr = 0;
-        for (int i = 0; i < 20; i++) tick();
-    }
-
-    // Load polyphase filter with high-frequency alternating pattern
-    void load_polyphase_alternating() {
-        for (int i = 0; i < 16; i++) {
-            dut->poly_a = i;
-            dut->poly_dw = (i % 2) ? 0x3FF : 0;  // Alternating max/zero
-            dut->poly_wr = 1;
-            tick(); tick();
-        }
-        dut->poly_wr = 0;
-        for (int i = 0; i < 20; i++) tick();
-    }
-
-    // Load asymmetric polyphase filter
-    void load_polyphase_asymmetric() {
-        // Ramp from low to high
-        for (int i = 0; i < 16; i++) {
-            dut->poly_a = i;
-            dut->poly_dw = (i * 64) & 0x3FF;  // 0, 64, 128, 192, ...
-            dut->poly_wr = 1;
-            tick(); tick();
-        }
-        dut->poly_wr = 0;
-        for (int i = 0; i < 20; i++) tick();
-    }
+    void load_polyphase_max() { load_polyphase([](int) { return 0x1FF; }); }        // largest positive value
+    void load_polyphase_zero() { load_polyphase([](int) { return 0; }); }
+    void load_polyphase_alternating() { load_polyphase([](int i) { return (i % 2) ? 0x1FF : 0x200; }); }  // largest positive and negative
+    void load_polyphase_asymmetric() { load_polyphase([](int i) { return (i % 16) * 32; }); }
 
     // Change input timing mid-stream (for resolution change tests)
     void change_input_timing(const Timing& new_t) {
@@ -1316,20 +1177,16 @@ public:
 
         stats.start_suite();
         init();
-        initial_reset();  // Match VHDL: 500ns reset + 200ns post
-        init_polyphase(); // Match VHDL: polyphase init at test_phase 0
+        initial_reset();
+        init_polyphase();
 
         // ========== GROUP 1: INTERPOLATION MODES ==========
         printf("=== GROUP 1: INTERPOLATION MODES ===\n");
 
         // Test 1: Nearest neighbor
-        // Note: First test after cold start has startup transient where
-        // framebuffer needs time to populate. Skip first output line comparison.
-        first_frame_grace_lines = 1;
         dut->format = 0b01;
         run_test(1, "Nearest neighbor 320x240->640x480", 0b00000,
                  make_input_timing(320, 240), make_timing(640, 480), PAT_COLORBARS, 3);
-        first_frame_grace_lines = 0;  // Disable for subsequent tests
 
         // Test 2: Bilinear
         run_test(2, "Bilinear 320x240->640x480", 0b00001,
@@ -1507,7 +1364,7 @@ public:
             change_input_timing(make_input_timing(256, 224));
             wait_frames(2);
             stats.end_test(cycle_count);
-            printf("%s\n", stats.test_results.back().passed ? "PASS" : "FAIL");
+            stats.print_verdict();
         }
 
         // Test 31: Rapid resolution toggling
@@ -1525,7 +1382,7 @@ public:
                 wait_frames(1);
             }
             stats.end_test(cycle_count);
-            printf("%s\n", stats.test_results.back().passed ? "PASS" : "FAIL");
+            stats.print_verdict();
         }
 
         // ========== GROUP 11: FRAME BOUNDARY EDGE CASES ==========
@@ -1548,12 +1405,8 @@ public:
                  make_input_timing(640, 120), make_timing(1280, 240), PAT_GRADIENT_H, 3);
 
         // ========== GROUP 12: MEMORY BANDWIDTH STRESS ==========
-        // These tests use random waitrequest, so we disable VHDL comparison
         // They verify the scaler handles memory backpressure gracefully
         printf("\n=== GROUP 12: MEMORY BANDWIDTH STRESS ===\n");
-        printf("(SV-only tests - verifying scaler handles memory contention)\n");
-        bool was_comparing = comparing;
-        comparing = false;  // Disable VHDL comparison for stress tests
 
         // Test 36: Light memory contention (10% waitrequest, max 2 cycles)
         {
@@ -1571,7 +1424,7 @@ public:
             wait_frames(3);
             disable_mem_stress();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 37: Moderate memory contention (25% waitrequest, max 4 cycles)
@@ -1589,7 +1442,7 @@ public:
             wait_frames(3);
             disable_mem_stress();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 38: Heavy memory contention (50% waitrequest, max 8 cycles)
@@ -1607,7 +1460,7 @@ public:
             wait_frames(4);  // More frames to stress test
             disable_mem_stress();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 39: Memory stress with 4x upscale (higher bandwidth demand)
@@ -1625,7 +1478,7 @@ public:
             wait_frames(2);
             disable_mem_stress();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 40: Memory stress with polyphase filter
@@ -1643,16 +1496,12 @@ public:
             wait_frames(3);
             disable_mem_stress();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
-        comparing = was_comparing;
 
         // ========== GROUP 12B: POLYPHASE COEFFICIENT EDGE CASES ==========
         printf("\n=== GROUP 12B: POLYPHASE COEFFICIENT EDGE CASES ===\n");
-        printf("(SV-only tests - extreme coefficient values)\n");
-        was_comparing = comparing;
-        comparing = false;
 
         // Test 54: Polyphase with maximum coefficients
         {
@@ -1669,7 +1518,7 @@ public:
             pattern = PAT_CHECKER;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 55: Polyphase with zero coefficients (passthrough-like)
@@ -1677,6 +1526,7 @@ public:
             stats.start_test(55, "Polyphase zero coefficients");
             printf("  [55] Polyphase zero coefficients ... ");
             fflush(stdout);
+            stats.black_expected = true;
             test_phase = 55;
             load_polyphase_zero();
             do_reset();
@@ -1684,7 +1534,8 @@ public:
             pattern = PAT_GRADIENT_H;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.black_expected = false;
+            stats.print_verdict();
         }
 
         // Test 56: Polyphase with alternating high/low coefficients
@@ -1699,7 +1550,7 @@ public:
             pattern = PAT_COLORBARS;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 57: Polyphase with asymmetric filter
@@ -1714,7 +1565,7 @@ public:
             pattern = PAT_GRADIENT_V;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 58: Polyphase coefficient reload mid-frame
@@ -1734,16 +1585,12 @@ public:
             wait_frames(1);
             load_polyphase_flat(128);  // Restore
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
-        comparing = was_comparing;  // Restore comparison state
 
         // ========== GROUP 13: PALETTE MODES ==========
         printf("\n=== GROUP 13: PALETTE MODES ===\n");
-        printf("(SV-only tests - palette lookup verification)\n");
-        was_comparing = comparing;
-        comparing = false;
 
         // Test 41: Palette 1 gradient (8bpp indexed)
         {
@@ -1761,7 +1608,7 @@ public:
             pattern = PAT_GRADIENT_H;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 42: Palette 1 color bars
@@ -1776,7 +1623,7 @@ public:
             pattern = PAT_COLORBARS;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 43: Palette 2 gradient (256 color)
@@ -1791,7 +1638,7 @@ public:
             pattern = PAT_GRADIENT_V;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 44: Palette 2 rainbow
@@ -1806,7 +1653,7 @@ public:
             pattern = PAT_CHECKER;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 45: Palette switching mid-frame
@@ -1826,16 +1673,12 @@ public:
             dut->pal_n = 0;  // Switch back
             wait_frames(1);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
-        comparing = was_comparing;
 
         // ========== GROUP 14: FRAMEBUFFER MODE ==========
         printf("\n=== GROUP 14: FRAMEBUFFER MODE ===\n");
-        printf("(SV-only tests - framebuffer read verification)\n");
-        was_comparing = comparing;
-        comparing = false;
 
         // Test 46: Basic framebuffer mode
         {
@@ -1855,7 +1698,7 @@ public:
             wait_frames(3);
             dut->o_fb_ena = 0;
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 47: Framebuffer with different base address
@@ -1876,7 +1719,7 @@ public:
             wait_frames(3);
             dut->o_fb_ena = 0;
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 48: Framebuffer with custom stride
@@ -1897,7 +1740,7 @@ public:
             wait_frames(3);
             dut->o_fb_ena = 0;
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 49: Framebuffer 16bpp mode
@@ -1918,7 +1761,7 @@ public:
             wait_frames(3);
             dut->o_fb_ena = 0;
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 50: Framebuffer mode switch on/off
@@ -1946,16 +1789,13 @@ public:
             dut->o_fb_ena = 0;
             wait_frames(1);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
-        comparing = was_comparing;
 
         // ========== GROUP 15: LONG-RUNNING STABILITY ==========
         printf("\n=== GROUP 15: LONG-RUNNING STABILITY ===\n");
         printf("(Extended test - 100+ frames to catch rare edge cases)\n");
-        was_comparing = comparing;
-        comparing = false;
 
         // Test 51: Long-running bilinear scaling (100 frames)
         {
@@ -1971,7 +1811,7 @@ public:
             pattern = PAT_COLORBARS;
             wait_frames(100);
             stats.end_test(cycle_count);
-            printf("PASS (100 frames)\n");
+            stats.print_verdict();
         }
 
         // Test 52: Long-running with mode changes
@@ -1991,7 +1831,7 @@ public:
                 wait_frames(5);
             }
             stats.end_test(cycle_count);
-            printf("PASS (100 frames)\n");
+            stats.print_verdict();
         }
 
         // Test 53: Long-running with resolution changes
@@ -2011,16 +1851,12 @@ public:
                 wait_frames(4);
             }
             stats.end_test(cycle_count);
-            printf("PASS (100 frames)\n");
+            stats.print_verdict();
         }
 
-        comparing = was_comparing;
 
         // ========== GROUP 16: ADDITIONAL EDGE CASES ==========
         printf("\n=== GROUP 16: ADDITIONAL EDGE CASES ===\n");
-        printf("(SV-only tests - stress and boundary conditions)\n");
-        was_comparing = comparing;
-        comparing = false;
 
         // Test 59: Clock enable gating stress
         {
@@ -2044,7 +1880,7 @@ public:
             dut->o_ce = 1;
             wait_frames(2);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 60: Back-to-back mode changes without reset
@@ -2065,7 +1901,7 @@ public:
             }
             wait_frames(2);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 61: Format switching stress
@@ -2085,7 +1921,7 @@ public:
                 wait_frames(2);
             }
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 62: Single line frame
@@ -2102,7 +1938,7 @@ public:
             pattern = PAT_GRADIENT_H;
             wait_frames(5);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 63: Very wide frame
@@ -2119,12 +1955,11 @@ public:
             pattern = PAT_COLORBARS;
             wait_frames(3);
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // ========== GROUP 18: DDR TIMING EDGE CASES ==========
         printf("\n=== GROUP 18: DDR TIMING EDGE CASES ===\n");
-        printf("(SV-only tests - DDR memory timing stress)\n");
 
         // Test 64: High CAS latency
         {
@@ -2141,7 +1976,7 @@ public:
             wait_frames(3);
             reset_ddr_timing();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 65: Burst gap stress
@@ -2159,7 +1994,7 @@ public:
             wait_frames(3);
             reset_ddr_timing();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 66: Read-write turnaround
@@ -2177,7 +2012,7 @@ public:
             wait_frames(3);
             reset_ddr_timing();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 67: Combined DDR stress
@@ -2197,7 +2032,7 @@ public:
             disable_mem_stress();
             reset_ddr_timing();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // Test 68: DDR stress + 4x upscale
@@ -2217,11 +2052,11 @@ public:
             disable_mem_stress();
             reset_ddr_timing();
             stats.end_test(cycle_count);
-            printf("PASS\n");
+            stats.print_verdict();
         }
 
         // ========== GROUP 19: FUZZ TESTING ==========
-        // Fixed configurations matching VHDL for co-simulation
+        // Fixed configurations
         printf("\n=== GROUP 19: FUZZ TESTING ===\n");
 
         // Fuzz test 1
@@ -2346,8 +2181,6 @@ public:
         }
 
         // ========== GROUP 23: MULTI-CLOCK DOMAIN ==========
-        // Note: SV runs with clock ratio, VHDL runs single clock
-        // Outputs must still match (scaler handles async crossing)
         printf("\n=== GROUP 23: MULTI-CLOCK DOMAIN ===\n");
 
         // Test 87: Input faster than output
@@ -2408,7 +2241,6 @@ public:
         stop_bandwidth_tracking();
         print_bandwidth_results();
 
-        comparing = was_comparing;
 
         printf("\n=== All Tests Complete ===\n");
         printf("Total tests: %d, Cycles: %d, Frames: %d\n",
@@ -2422,14 +2254,11 @@ int main(int argc, char** argv) {
     ComprehensiveTest test;
 
     bool do_trace = false;
-    const char* vhdl_log = "build/vhdl_comprehensive_output.log";
     const char* save_benchmarks = nullptr;
     const char* compare_benchmarks = nullptr;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--trace") == 0) do_trace = true;
-        if (strcmp(argv[i], "--vhdl-log") == 0 && i + 1 < argc)
-            vhdl_log = argv[++i];
         if (strcmp(argv[i], "--save-benchmarks") == 0 && i + 1 < argc)
             save_benchmarks = argv[++i];
         if (strcmp(argv[i], "--compare-benchmarks") == 0 && i + 1 < argc)
@@ -2437,7 +2266,6 @@ int main(int argc, char** argv) {
     }
 
     if (do_trace) test.enable_trace("build/sv_comprehensive.vcd");
-    test.load_vhdl_log(vhdl_log);
 
     test.run_all_tests();
     test.stats.print(test.cycle_count, test.frame_count);
@@ -2457,9 +2285,8 @@ int main(int argc, char** argv) {
         perf_ok = test.stats.compare_benchmarks(compare_benchmarks, total_time_s);
     }
 
-    // Return failure if any pixel mismatches found or perf regression
     int result = 0;
-    if (test.stats.pixel_mm > 0 || test.stats.tests_failed > 0) result = 1;
+    if (HAS_REFERENCE && !test.stats.verified()) result = 1;
     if (!perf_ok) result = 2;
     return result;
 }

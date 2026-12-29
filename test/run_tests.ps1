@@ -1,5 +1,5 @@
 # ASCAL Test Suite Runner for Windows
-# Usage: .\run_tests.ps1 [full|quick|cosim]
+# Usage: .\run_tests.ps1 [full|quick|lockstep|cosim]
 
 param([string]$Mode = "full")
 
@@ -41,8 +41,9 @@ try {
     switch ($Mode) {
         "full"  { make test-full }
         "quick" { make test }
+        "lockstep" { make lockstep }
         "cosim" { make cosim-comprehensive }
-        default { Write-Host "Usage: .\run_tests.ps1 [full|quick|cosim]"; exit 1 }
+        default { Write-Host "Usage: .\run_tests.ps1 [full|quick|lockstep|cosim]"; exit 1 }
     }
 } finally {
     Pop-Location

@@ -16,15 +16,14 @@ BUILD_DIR := build
 # Source files
 SV_SRC := $(SRC_DIR)/ascal.sv
 VHDL_SRC := $(SRC_DIR)/ascal.vhd
-VHDL_REF_TB := $(TB_DIR)/ascal_ref_tb.vhd
 VHDL_TB := $(TB_DIR)/ascal_tb.vhd
 SV_TB := $(TB_DIR)/ascal_tb_pkg.sv $(TB_DIR)/ascal_tb.sv
 COMPARE_TB := $(TB_DIR)/ascal_tb_pkg.sv $(TB_DIR)/ascal_compare_tb.sv
 VERILATOR_TB := $(VERILATOR_DIR)/ascal_verilator_tb.cpp
-COSIM_TB := $(VERILATOR_DIR)/cosim_tb.cpp
 COMPREHENSIVE_COSIM_TB := $(VERILATOR_DIR)/comprehensive_cosim_tb.cpp
-VHDL_COMPREHENSIVE_TB := $(TB_DIR)/ascal_comprehensive_tb.vhd
 UNIFIED_TEST := src/ascal_test.cpp
+# VHDL reference and port side by side
+PAIR_SRC := $(SV_SRC) $(TB_DIR)/ascal_pair.sv $(BUILD_DIR)/ascal_ref.v
 
 # Parameters
 N_DW ?= 128
@@ -54,9 +53,9 @@ VERILATOR_FLAGS := \
 GHDL_FLAGS := --std=08 --workdir=$(BUILD_DIR)
 GHDL_ELAB_FLAGS := -fsynopsys -fexplicit -frelaxed
 
-.PHONY: all clean verilator ghdl ghdl-run ghdl-ref cosim compare help dirs test
+.PHONY: all clean verilator ghdl ghdl-run cosim cosim-comprehensive cosim-trace test-full compare help dirs test lockstep lockstep-quick
 
-all: cosim
+all: lockstep-quick
 
 help:
 	@echo "ASCAL Verification Test Suite"
@@ -68,8 +67,9 @@ help:
 	@echo "  test          - Run unified test suite (all test groups)"
 	@echo "  test-trace    - Run tests with VCD waveform output"
 	@echo "  test-group    - Run specific group: make test-group GROUP=INTERPOLATION"
-	@echo "  cosim         - Run GHDL + Verilator co-simulation"
-	@echo "  ghdl-ref      - Generate VHDL reference outputs only"
+	@echo "  lockstep-quick - Compare VHDL and SV clock by clock, short"
+	@echo "  lockstep      - Compare VHDL and SV clock by clock, all runs"
+	@echo "  cosim         - 94 named tests on VHDL and SV together"
 	@echo "  verilator     - Build and run Verilator standalone tests"
 	@echo "  ghdl          - Build VHDL with GHDL"
 	@echo "  compare       - Compare VHDL and SV (requires mixed-language sim)"
@@ -128,20 +128,20 @@ test: dirs $(BUILD_DIR)/ascal_test
 	@echo ""
 	cd $(BUILD_DIR) && ./ascal_test
 
-# Full test suite with golden data (disk space checked, lazy loaded)
-test-full: golden-space-check golden-ensure test cosim
+# Every test compares the port with the VHDL
+test-full: test cosim lockstep-quick
 	@echo ""
 	@echo "=== Full Test Suite Complete ==="
 	@echo "  - Unified tests: PASS"
 	@echo "  - Co-simulation: PASS"
-	@echo "  - Golden data: verified"
+	@echo "  - Lockstep comparison: PASS"
 
-$(BUILD_DIR)/ascal_test: $(SV_SRC) $(UNIFIED_TEST)
+$(BUILD_DIR)/ascal_test: $(PAIR_SRC) $(UNIFIED_TEST) $(VERILATOR_DIR)/avalon_memory.h
 	@echo "Building unified test suite..."
-	$(VERILATOR) $(VERILATOR_FLAGS) \
+	$(VERILATOR) $(PAIR_FLAGS) \
 		--Mdir $(BUILD_DIR)/verilator_test \
 		-o ../ascal_test \
-		$(SV_SRC) \
+		$(PAIR_SRC) \
 		$(UNIFIED_TEST)
 
 test-trace: dirs $(BUILD_DIR)/ascal_test
@@ -176,67 +176,59 @@ $(BUILD_DIR)/ascal_tb-vhdl: $(VHDL_SRC) $(VHDL_TB)
 	@mv ascal_tb $(BUILD_DIR)/ascal_tb-vhdl || true
 
 #------------------------------------------------------------------------------
-# GHDL Reference Output Generation
+# VHDL reference and port side by side in one model (tb/ascal_pair.sv)
 #------------------------------------------------------------------------------
 
-ghdl-ref: dirs $(BUILD_DIR)/vhdl_output.log
-	@echo "VHDL reference output generated: $(BUILD_DIR)/vhdl_output.log"
+PAIR_FLAGS = $(subst --top-module ascal,--top-module ascal_pair --prefix Vascal,$(VERILATOR_FLAGS)) -Wno-WIDTH -Wno-UNUSED -Wno-UNOPTFLAT -CFLAGS -DASCAL_PAIR --x-initial fast --x-assign fast
 
-$(BUILD_DIR)/vhdl_output.log: $(VHDL_SRC) $(VHDL_REF_TB)
-	@echo "Compiling VHDL reference testbench..."
-	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_SRC)
-	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_REF_TB)
-	$(GHDL) -e $(GHDL_FLAGS) $(GHDL_ELAB_FLAGS) ascal_ref_tb
-	@echo "Running VHDL reference simulation..."
-	cd $(BUILD_DIR) && ../ascal_ref_tb --stop-time=20ms --vcd=vhdl_trace.vcd 2>&1 | tee vhdl_ref.log || true
-	@mv ascal_ref_tb $(BUILD_DIR)/ 2>/dev/null || true
-	@mv vhdl_output.log $(BUILD_DIR)/ 2>/dev/null || true
-	@echo "Reference output: $(BUILD_DIR)/vhdl_output.log"
+$(BUILD_DIR)/ascal_ref.v: $(VHDL_SRC)
+	@mkdir -p $(BUILD_DIR)/ghdl_ref
+	$(GHDL) --synth --std=08 -fsynopsys -frelaxed --workdir=$(BUILD_DIR)/ghdl_ref --out=verilog --warn-no-hide \
+		-gRAMBASE=00000000000000000000000000000000 $(VHDL_SRC) -e ascal > $@.tmp
+	sed 's/^module ascal$$/module ascal_ref/' $@.tmp > $@
 
 #------------------------------------------------------------------------------
-# Co-Simulation: GHDL (VHDL reference) + Verilator (SV under test)
+# Lockstep: both versions in one Verilator model, compared in every clock
 #------------------------------------------------------------------------------
 
-cosim: dirs ghdl-ref $(BUILD_DIR)/Vascal_cosim
-	@echo ""
-	@echo "=== Running Co-Simulation Comparison ==="
-	@echo "VHDL (reference) vs SystemVerilog (under test)"
-	@echo ""
-	cd $(BUILD_DIR) && ./Vascal_cosim
+LOCKSTEP_DIR := lockstep
+LOCKSTEP_ENV := REF=$(abspath $(VHDL_SRC)) OUT=results
+LOCKSTEP_SV := $(abspath $(SV_SRC))
 
-$(BUILD_DIR)/Vascal_cosim: $(SV_SRC) $(COSIM_TB)
-	@echo "Building Verilator co-simulation testbench..."
-	$(VERILATOR) $(VERILATOR_FLAGS) \
-		--Mdir $(BUILD_DIR)/verilator_cosim \
-		-o ../Vascal_cosim \
-		$(SV_SRC) \
-		$(COSIM_TB)
+lockstep-quick:
+	@mkdir -p $(LOCKSTEP_DIR)/results $(LOCKSTEP_DIR)/run $(LOCKSTEP_DIR)/tmp
+	cd $(LOCKSTEP_DIR) && ./mksv.sh run/quick $(abspath $(VHDL_SRC)) $(LOCKSTEP_SV) && ./seeds.sh run/quick 1 40 SUBS=3 | tee results/quick.txt
+	cd $(LOCKSTEP_DIR) && $(LOCKSTEP_ENV) TAG=-quick ./oneall.sh $(LOCKSTEP_SV) 100000 default
+	cd $(LOCKSTEP_DIR) && ./gate.py results/quick.txt results/onestep-quick.txt
 
-cosim-trace: dirs ghdl-ref $(BUILD_DIR)/Vascal_cosim
-	@echo "Running co-simulation with trace..."
-	cd $(BUILD_DIR) && ./Vascal_cosim --trace
+lockstep:
+	@mkdir -p $(LOCKSTEP_DIR)/results $(LOCKSTEP_DIR)/run $(LOCKSTEP_DIR)/tmp
+	cd $(LOCKSTEP_DIR) && $(LOCKSTEP_ENV) ./accept.sh port $(LOCKSTEP_SV)
+	cd $(LOCKSTEP_DIR) && $(LOCKSTEP_ENV) FULL=1 GROUPS_FILE=groups-extra.txt ./accept.sh port-extra $(LOCKSTEP_SV)
+	cd $(LOCKSTEP_DIR) && $(LOCKSTEP_ENV) ./configs.sh $(LOCKSTEP_SV)
+	cd $(LOCKSTEP_DIR) && $(LOCKSTEP_ENV) TAG=-port ./oneall.sh $(LOCKSTEP_SV) 300000
+	cd $(LOCKSTEP_DIR) && ./gate.py results/acc-port.txt results/acc-port-extra.txt results/configs.txt results/onestep-port.txt
 
 #------------------------------------------------------------------------------
-# Comprehensive Co-Simulation (All Features)
+# Co-Simulation: 94 named tests on VHDL and port together, all outputs compared
 #------------------------------------------------------------------------------
 
-cosim-comprehensive: dirs $(BUILD_DIR)/vhdl_comprehensive_output.log $(BUILD_DIR)/Vascal_comprehensive
-	@echo ""
-	@echo "=== Running Comprehensive Co-Simulation ==="
-	@echo "Testing ALL interpolation modes, formats, and configurations"
-	@echo ""
-	cd $(BUILD_DIR) && ./Vascal_comprehensive --vhdl-log vhdl_comprehensive_output.log
+cosim: cosim-comprehensive
 
-$(BUILD_DIR)/vhdl_comprehensive_output.log: $(VHDL_SRC) $(VHDL_COMPREHENSIVE_TB)
-	@echo "Compiling VHDL comprehensive testbench..."
-	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_SRC)
-	$(GHDL) -a $(GHDL_FLAGS) $(VHDL_COMPREHENSIVE_TB)
-	$(GHDL) -e $(GHDL_FLAGS) $(GHDL_ELAB_FLAGS) ascal_comprehensive_tb
-	@echo "Running VHDL comprehensive simulation..."
-	cd $(BUILD_DIR) && ../ascal_comprehensive_tb --stop-time=500ms --vcd=vhdl_comprehensive.vcd 2>&1 | tee vhdl_comprehensive.log || true
-	@mv ascal_comprehensive_tb $(BUILD_DIR)/ 2>/dev/null || true
-	@mv vhdl_comprehensive_output.log $(BUILD_DIR)/ 2>/dev/null || true
+cosim-comprehensive: dirs $(BUILD_DIR)/Vascal_pair
+	cd $(BUILD_DIR) && ./Vascal_pair
 
+cosim-trace: dirs $(BUILD_DIR)/Vascal_pair
+	cd $(BUILD_DIR) && mkdir -p build && ./Vascal_pair --trace
+
+$(BUILD_DIR)/Vascal_pair: $(PAIR_SRC) $(COMPREHENSIVE_COSIM_TB) $(VERILATOR_DIR)/avalon_memory.h
+	$(VERILATOR) $(PAIR_FLAGS) \
+		--Mdir $(BUILD_DIR)/verilator_pair \
+		-o ../Vascal_pair \
+		$(PAIR_SRC) \
+		$(COMPREHENSIVE_COSIM_TB)
+
+# The port alone, for waveforms and speed
 $(BUILD_DIR)/Vascal_comprehensive: $(SV_SRC) $(COMPREHENSIVE_COSIM_TB)
 	@echo "Building Verilator comprehensive testbench..."
 	$(VERILATOR) $(VERILATOR_FLAGS) \

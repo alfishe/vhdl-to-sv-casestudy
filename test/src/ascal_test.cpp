@@ -14,6 +14,7 @@
 #include <verilated.h>
 #include <verilated_vcd_c.h>
 #include "Vascal.h"
+#include "../verilator/avalon_memory.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -74,7 +75,7 @@ class AscalTestHarness {
 public:
     Vascal* dut;
     VerilatedVcdC* trace;
-    std::map<uint32_t, uint8_t> memory;
+    AvalonMemory memory;
 
     // State
     bool clk = false;
@@ -88,16 +89,7 @@ public:
     bool interlaced = false;
     int current_field = 0;
 
-    // Memory model state
-    int mem_read_pending = 0;
-    uint32_t mem_read_addr = 0;
-    int mem_burst_counter = 0;
-
-    // Comparison
-    bool comparing = false;
-    FILE* ref_file = nullptr;
-    uint64_t total_comparisons = 0;
-    uint64_t mismatches = 0;
+    uint64_t mismatches = 0;    // clock edges with a difference between port and VHDL (ascal_pair.sv)
 
     AscalTestHarness() {
         dut = new Vascal;
@@ -108,7 +100,6 @@ public:
 
     ~AscalTestHarness() {
         if (trace) { trace->close(); delete trace; }
-        if (ref_file) fclose(ref_file);
         delete dut;
     }
 
@@ -234,6 +225,7 @@ public:
 
         dut->eval();
         sim_time += CLK_PERIOD / 2;
+        if (dut->o_diff) mismatches++;
 
         if (trace) trace->dump(sim_time);
 
@@ -313,40 +305,8 @@ public:
     }
 
     void process_memory() {
-        dut->avl_readdatavalid = 0;
-
-        // Write handling
-        if (dut->avl_write && !dut->avl_waitrequest) {
-            for (int i = 0; i < 16; i++) {
-                if (dut->avl_byteenable & (1 << i)) {
-                    memory[(dut->avl_address + i) & 0xFFFFF] = get_wide_byte(dut->avl_writedata, i);
-                }
-            }
-        }
-
-        // Read handling
-        if (mem_read_pending > 0) {
-            mem_read_pending--;
-            if (mem_read_pending == 0) {
-                clear_wide(dut->avl_readdata);
-                for (int i = 0; i < 16; i++) {
-                    auto it = memory.find((mem_read_addr + i) & 0xFFFFF);
-                    set_wide_byte(dut->avl_readdata, i, it != memory.end() ? it->second : 0);
-                }
-                dut->avl_readdatavalid = 1;
-                mem_read_addr = (mem_read_addr + 16) & 0xFFFFF;
-                if (mem_burst_counter > 1) {
-                    mem_burst_counter--;
-                    mem_read_pending = 4;
-                }
-            }
-        }
-
-        if (dut->avl_read && !dut->avl_waitrequest && mem_burst_counter == 0) {
-            mem_read_addr = dut->avl_address & 0xFFFFF;
-            mem_burst_counter = dut->avl_burstcount;
-            mem_read_pending = 4;
-        }
+        const int READ_LATENCY = 4, WORD_GAP = 1;
+        memory.clock(dut, READ_LATENCY, WORD_GAP);
     }
 
     void wait_frames(int n) {
@@ -356,6 +316,30 @@ public:
 
     void wait_cycles(int n) {
         for (int i = 0; i < n; i++) tick();
+    }
+
+    // Colour bars: the middle of every bar must have the colour of the input, in every line but the first and last ones
+    uint64_t check_bars() {
+        static const uint8_t bars[8][3] = {{255,255,255}, {255,255,0}, {0,255,255}, {0,255,0}, {255,0,255}, {255,0,0}, {0,0,255}, {0,0,0}};
+        const int BORDER = 4;
+        uint64_t wrong = 0, checked = 0;
+        auto step = [&] { tick(); tick(); };
+        while (dut->o_vs) step();
+        while (!dut->o_vs) step();
+        int x = 0, y = -1; bool de = false;
+        for (int i = 0; i < out_timing.htotal * out_timing.vtotal; i++) {
+            step();
+            if (dut->o_de && !de) { x = 0; y++; }
+            de = dut->o_de;
+            if (!de) continue;
+            int width = out_timing.hres / 8, bar = x / width, middle = x % width;
+            if (y >= BORDER && y < out_timing.vres - BORDER && bar < 8 && middle > width / 4 && middle < width * 3 / 4) {
+                checked++;
+                if (dut->o_r != bars[bar][0] || dut->o_g != bars[bar][1] || dut->o_b != bars[bar][2]) wrong++;
+            }
+            x++;
+        }
+        return checked ? wrong : 1;
     }
 
     // Check if output is producing valid video
@@ -377,6 +361,52 @@ public:
 using TestFunc = std::function<TestResult(AscalTestHarness&)>;
 
 // Group 1: INTERPOLATION tests
+namespace PictureTests {
+    TestResult bars(AscalTestHarness& h, const char* name, int mode, int format, const Timing& in, const Timing& out) {
+        h.init();
+        h.dut->mode = mode;
+        h.dut->format = format;
+        h.in_timing = in;
+        h.apply_output_timing(out);
+        h.pattern = PAT_BARS;
+        h.reset();
+        h.wait_frames(12);
+        bool right = h.check_bars() == 0;
+        h.dut->format = 0b01;
+        return {name, "PICTURE", right, (uint64_t)h.cycle_count, 0, ""};
+    }
+    // The end of a line is still being written while the blanking runs: widths around full bursts, short to normal blanking, all formats
+    TestResult test_line_ends(AscalTestHarness& h) {
+        bool right = true;
+        uint64_t cycles = 0;
+        for (int format = 0; format < 3; format++)
+            for (int blank : {14, 16, 18, 20, 24, 32, 46})
+                for (int width = 256; width < 272; width++) {
+                    const int height = 48;
+                    h.init();
+                    h.dut->mode = 0b00000;
+                    h.dut->format = format;
+                    h.in_timing = Timing::make(width, height, width + blank, height + 12, width + 4, width + 10, height + 2, height + 4);
+                    h.apply_output_timing(Timing::make(2 * width, 2 * height, 2 * width + 160, 2 * height + 24, 2 * width + 16, 2 * width + 112, 2 * height + 4, 2 * height + 6));
+                    h.pattern = PAT_BARS;
+                    h.reset();
+                    h.wait_frames(14);
+                    if (h.check_bars()) { right = false; printf("(format %d width %d blanking %d wrong) ", format, width, blank); }
+                    cycles += h.cycle_count;
+                }
+        h.dut->format = 0b01;
+        return {"bars_line_ends", "PICTURE", right, cycles, 0, ""};
+    }
+    TestResult test_1x(AscalTestHarness& h) { return bars(h, "bars_1x_nearest", 0b00000, 0b01, Timings::T_640x480, Timings::T_640x480); }
+    TestResult test_2x(AscalTestHarness& h) { return bars(h, "bars_2x_nearest", 0b00000, 0b01, Timings::T_320x240, Timings::T_640x480); }
+    TestResult test_2x_16(AscalTestHarness& h) { return bars(h, "bars_2x_16bpp", 0b00000, 0b00, Timings::T_320x240, Timings::T_640x480); }
+    TestResult test_2x_32(AscalTestHarness& h) { return bars(h, "bars_2x_32bpp", 0b00000, 0b10, Timings::T_320x240, Timings::T_640x480); }
+    TestResult test_bilinear(AscalTestHarness& h) { return bars(h, "bars_2x_bilinear", 0b00001, 0b01, Timings::T_320x240, Timings::T_640x480); }
+    TestResult test_bicubic(AscalTestHarness& h) { return bars(h, "bars_2x_bicubic", 0b00011, 0b01, Timings::T_320x240, Timings::T_640x480); }
+    TestResult test_triple(AscalTestHarness& h) { return bars(h, "bars_2x_triple_buffer", 0b01000, 0b01, Timings::T_320x240, Timings::T_640x480); }
+    TestResult test_down(AscalTestHarness& h) { return bars(h, "bars_downscale", 0b01000, 0b01, Timings::T_640x480, Timings::T_320x240); }
+}
+
 namespace InterpolationTests {
 
     TestResult test_nearest(AscalTestHarness& h) {
@@ -1032,6 +1062,8 @@ namespace EdgeCaseTests {
 
         // Reset mid-frame
         h.dut->reset_na = 0;
+        h.memory.restart();
+        h.dut->avl_readdatavalid = 0;
         for (int i = 0; i < 100; i++) h.tick();
         h.dut->reset_na = 1;
         for (int i = 0; i < 50; i++) h.tick();
@@ -1341,6 +1373,17 @@ int main(int argc, char** argv) {
 
     // Define all test groups
     std::vector<TestGroup> groups = {
+        {"PICTURE", {
+            {"bars_1x_nearest", PictureTests::test_1x},
+            {"bars_2x_nearest", PictureTests::test_2x},
+            {"bars_2x_16bpp", PictureTests::test_2x_16},
+            {"bars_2x_32bpp", PictureTests::test_2x_32},
+            {"bars_2x_bilinear", PictureTests::test_bilinear},
+            {"bars_2x_bicubic", PictureTests::test_bicubic},
+            {"bars_2x_triple_buffer", PictureTests::test_triple},
+            {"bars_downscale", PictureTests::test_down},
+            {"bars_line_ends", PictureTests::test_line_ends},
+        }},
         {"INTERPOLATION", {
             {"nearest", InterpolationTests::test_nearest},
             {"bilinear", InterpolationTests::test_bilinear},
@@ -1451,7 +1494,10 @@ int main(int argc, char** argv) {
                 printf("  %s... ", name.c_str());
                 fflush(stdout);
 
+                uint64_t before = harness.mismatches;
                 TestResult result = func(harness);
+                uint64_t differ = harness.mismatches - before;
+                if (differ) { result.passed = false; printf("(differs from the VHDL at %llu clock edges) ", (unsigned long long)differ); }
                 all_results.push_back(result);
 
                 printf("%s\n", result.passed ? "PASS" : "FAIL");
@@ -1479,11 +1525,11 @@ int main(int argc, char** argv) {
             // Not counted as failure - GHDL is optional
         } else {
             // Check if co-simulation executable exists
-            FILE* check = fopen("Vascal_cosim", "r");
+            FILE* check = fopen("Vascal_pair", "r");
             if (check) {
                 fclose(check);
                 printf("Running co-simulation comparison...\n\n");
-                int cosim_result = system("./Vascal_cosim");
+                int cosim_result = system("./Vascal_pair");
                 if (cosim_result != 0) {
                     printf("\n✗ Co-simulation FAILED (exit code %d)\n", cosim_result);
                     failed++;
@@ -1495,7 +1541,7 @@ int main(int argc, char** argv) {
                 int build_result = system("cd .. && make cosim 2>&1");
                 if (build_result == 0) {
                     printf("Running co-simulation comparison...\n\n");
-                    int cosim_result = system("./Vascal_cosim");
+                    int cosim_result = system("./Vascal_pair");
                     if (cosim_result != 0) {
                         printf("\n✗ Co-simulation FAILED (exit code %d)\n", cosim_result);
                         failed++;
