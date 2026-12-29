@@ -1,8 +1,10 @@
 # VHDL Modifications from the MiSTer Source
 
-`ascal.vhd` is `sys/ascal.vhd` of [Template_MiSTer](https://github.com/MiSTer-devel/Template_MiSTer) (commit d6324f2) with two pull requests, both open on 2026-12-28, and a few changes for simulation.
+`ascal.vhd` is `sys/ascal.vhd` of [Template_MiSTer](https://github.com/MiSTer-devel/Template_MiSTer) (commit 811fc6e) with one fix and a few changes for simulation.
 
-## Pull Requests
+## Merged Pull Requests
+
+These changes were made for this scaler and are part of the MiSTer file since 2026-12-28:
 
 | Pull request | Content |
 |---|---|
